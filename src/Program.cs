@@ -16,7 +16,14 @@ internal static class Program
         if (args.Contains("--install-service")) { Environment.ExitCode = UnlockService.InstallFromCommandLine(); return; }
         if (args.Contains("--uninstall-service")) { Environment.ExitCode = UnlockService.UninstallFromCommandLine(); return; }
 
+        Updater.CleanUp();
         using var single = new Mutex(true, @"Local\KeyShare-single-instance", out bool first);
+        if (!first && args.Contains("--updated"))
+        {
+            // Started by an update: the old copy is closing; wait for it.
+            try { first = single.WaitOne(TimeSpan.FromSeconds(20)); }
+            catch (AbandonedMutexException) { first = true; }
+        }
         if (!first)
         {
             MessageBox.Show("KeyShare is already running. Look for its icon in the system tray.", "KeyShare",

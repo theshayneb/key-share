@@ -55,6 +55,8 @@ internal sealed class MainForm : Form
     private bool _hotKeyRegistered;
 
     private readonly NotifyIcon _tray = new();
+    private ToolStripItem? _menuUpdate;
+    private Updater.Release? _update;
     private HostService? _host;
     private InputCapture? _capture;
     private ClientService? _client;
@@ -84,6 +86,7 @@ internal sealed class MainForm : Form
         menu.Items.Add("Open KeyShare", null, (_, _) => ShowFromTray());
         _menuSwitch = menu.Items.Add("Switch PC", null, (_, _) => _capture?.Toggle());
         menu.Items.Add("Refresh taskbar icons", null, (_, _) => _ = TaskbarFixer.RefreshAsync("from the tray menu"));
+        _menuUpdate = menu.Items.Add("Check for updates", null, async (_, _) => await UpdateFromMenuAsync());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Exit", null, (_, _) => Close());
         _tray.ContextMenuStrip = menu;
@@ -120,6 +123,12 @@ internal sealed class MainForm : Form
         _unlockTimer.Tick += (_, _) => RefreshUnlockStatus();
         _unlockTimer.Start();
         _ = CheckUnlockVersionAsync();
+
+        // In-app updates: a little after start, and once a day after that.
+        _tray.BalloonTipClicked += async (_, _) => { if (_update != null) await InstallUpdateAsync(_update); };
+        var updateTimer = new System.Windows.Forms.Timer { Interval = 15_000 };
+        updateTimer.Tick += async (_, _) => { updateTimer.Interval = 24 * 60 * 60 * 1000; await CheckForUpdateAsync(quiet: true); };
+        updateTimer.Start();
 
         SystemEvents.SessionSwitch += OnSessionSwitch;
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
@@ -711,6 +720,50 @@ internal sealed class MainForm : Form
         SystemEvents.PowerModeChanged -= OnPowerModeChanged;
         SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
         base.OnFormClosing(e);
+    }
+
+    /// <summary>Looks for a newer release; tells you with a note by the clock (click it to update).</summary>
+    private async Task CheckForUpdateAsync(bool quiet)
+    {
+        try { _update = await Updater.CheckAsync(); }
+        catch (Exception ex)
+        {
+            Log.Info($"Update check failed: {ex.Message}");
+            if (!quiet) MessageBox.Show(this, "Couldn't reach GitHub to check for updates.", "KeyShare");
+            return;
+        }
+        if (_update != null)
+        {
+            if (_menuUpdate != null) _menuUpdate.Text = $"Update to {_update.Version.ToString(3)}";
+            _tray.ShowBalloonTip(10_000, "KeyShare update", $"Version {_update.Version.ToString(3)} is ready. Click here to update.", ToolTipIcon.Info);
+        }
+        else if (!quiet)
+        {
+            MessageBox.Show(this, $"KeyShare {Updater.Current.ToString(3)} is the newest version.", "KeyShare");
+        }
+    }
+
+    private async Task UpdateFromMenuAsync()
+    {
+        if (_update == null) await CheckForUpdateAsync(quiet: false);
+        else await InstallUpdateAsync(_update);
+    }
+
+    private async Task InstallUpdateAsync(Updater.Release release)
+    {
+        if (_menuUpdate != null) { _menuUpdate.Text = "Updating…"; _menuUpdate.Enabled = false; }
+        try
+        {
+            await Updater.InstallAsync(release);
+            Log.Info($"Updated to {release.Version.ToString(3)}; restarting");
+            Close(); // the new copy is starting
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Update", ex);
+            if (_menuUpdate != null) { _menuUpdate.Text = $"Update to {release.Version.ToString(3)}"; _menuUpdate.Enabled = true; }
+            MessageBox.Show(this, $"The update didn't work: {ex.Message}", "KeyShare");
+        }
     }
 
     /// <summary>The app icon at the closest size to <paramref name="size"/>.</summary>

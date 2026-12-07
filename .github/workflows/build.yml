@@ -2,13 +2,14 @@ name: Build KeyShare
 
 # Builds the KeyShare Windows app on every push and pull request.
 # Download the .exe from the run's "Artifacts" section.
+# On main, a new <Version> in KeyShare.csproj is published as a GitHub Release (the app updates itself from it).
 on:
   push:
   pull_request:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -35,3 +36,17 @@ jobs:
         with:
           name: KeyShare-standalone
           path: out/standalone/KeyShare.exe
+
+      - name: Release (main only, when the version is new)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = ([xml](Get-Content KeyShare.csproj)).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
+          $tag = "v$version"
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) { Write-Host "$tag is already released"; exit 0 }
+          Copy-Item out/standalone/KeyShare.exe out/KeyShare-standalone.exe
+          gh release create $tag out/small/KeyShare.exe out/KeyShare-standalone.exe --title "KeyShare $version" --notes "KeyShare.exe needs the .NET 10 Desktop Runtime; KeyShare-standalone.exe doesn't. Already running 1.1.0 or later? It updates itself."
+          exit $LASTEXITCODE

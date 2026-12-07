@@ -6,13 +6,22 @@ edge of the screen to switch between them.
 
 ## Get the app
 
-Every push builds the app on GitHub Actions. Open the latest
-[**Build KeyShare** run](../../actions/workflows/build.yml), scroll to **Artifacts**, and download one:
+Download it from the [latest release](../../releases/latest):
 
-- **KeyShare-small**: about 100 KB. Needs the
+- **KeyShare.exe**: about 100 KB. Needs the
   [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0).
   If it isn't installed, Windows offers to install it the first time you run the app.
-- **KeyShare-standalone**: about 45 MB. Runs without installing anything.
+- **KeyShare-standalone.exe**: about 45 MB. Runs without installing anything.
+
+### Updates
+
+From version 1.1.0 on, KeyShare updates itself. A little after it starts (and once a day), it checks
+GitHub for a newer release; if there is one, a note pops up by the clock. Click the note, or **Update to …**
+in the tray menu, and KeyShare swaps in the new version and restarts. **Check for updates** in the tray menu
+checks right away. If you use lock-screen typing, its helper then shows **Update it**: click it once (Windows asks for permission).
+
+Every push also builds the app on GitHub Actions ([**Build KeyShare**](../../actions/workflows/build.yml), under
+**Artifacts**). A new `<Version>` in `KeyShare.csproj` pushed to `main` is published as a release.
 
 Or build it yourself with the .NET 10 SDK:
 
