@@ -134,6 +134,22 @@ SYSTEM account can. So this option installs a small Windows service named
 
 ## If it keeps disconnecting
 
+First, both PCs must run the same KeyShare version (KeyShare warns you if they
+don't). Older versions gave up on the connection much sooner.
+
+Every disconnect is logged on both PCs with its cause: open the log from the
+tray menu (**Open log**) and look for lines starting "Disconnected from". The
+common causes:
+
+- **"the other PC closed it: …"**: the other PC ended it on purpose and says
+  why (it woke from sleep, KeyShare was stopped, and so on).
+- **"the connection was reset" / "aborted the connection"**: something between
+  the PCs cut it, very often a work VPN or firewall re-applying its rules even
+  though the VPN itself stays connected. Look for a "local network access",
+  "LAN access" or split-tunnel setting, or ask IT to allow TCP port 47832 on
+  the local network.
+- **"nothing heard for 45 s"**: the other PC went to sleep or lost the network.
+
 KeyShare rides out short network gaps without dropping the connection. Only
 45 seconds of silence counts as a disconnect, and when it does reconnect it
 goes straight back to the last address that worked. If the log

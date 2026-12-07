@@ -20,7 +20,8 @@ internal enum Msg : byte
     Pong = 11,    // answer to Ping: the same number. Shows the link is really moving.
     Clip = 9,     // either way: one chunk of clipboard contents (see ClipboardSync)
     Activity = 10, // either way: "someone is using me", so the other PC doesn't time out
-    Hello = 0x10, // handshake: UTF-8 machine name
+    Bye = 12,     // either way, just before closing on purpose: UTF-8 reason (for the other PC's log)
+    Hello = 0x10, // handshake: UTF-8 machine name, then NUL and the KeyShare version (1.1.2+)
 }
 
 internal static class Protocol
@@ -84,19 +85,30 @@ internal static class Protocol
         return b;
     }
 
-    public static byte[] Hello(string name)
+    public static byte[] Hello(string name, string version)
     {
-        var n = Encoding.UTF8.GetBytes(name.Length > 60 ? name[..60] : name);
+        var n = Encoding.UTF8.GetBytes((name.Length > 60 ? name[..60] : name) + "\0" + version);
         var b = new byte[1 + n.Length];
         b[0] = (byte)Msg.Hello;
         n.CopyTo(b, 1);
         return b;
     }
 
-    public static string ParseHello(byte[] m)
+    /// <returns>The other PC's name, and its KeyShare version ("" if it's older than 1.1.2 and doesn't say).</returns>
+    public static (string name, string version) ParseHello(byte[] m)
     {
         if (m.Length < 1 || m[0] != (byte)Msg.Hello) throw new InvalidDataException("Bad hello");
-        return Encoding.UTF8.GetString(m, 1, m.Length - 1);
+        var parts = Encoding.UTF8.GetString(m, 1, m.Length - 1).Split('\0', 2);
+        return (parts[0], parts.Length > 1 ? parts[1] : "");
+    }
+
+    public static byte[] Bye(string reason)
+    {
+        var r = Encoding.UTF8.GetBytes(reason.Length > 200 ? reason[..200] : reason);
+        var b = new byte[1 + r.Length];
+        b[0] = (byte)Msg.Bye;
+        r.CopyTo(b, 1);
+        return b;
     }
 
     // ---- Share codes ----------------------------------------------------

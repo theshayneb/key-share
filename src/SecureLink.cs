@@ -60,6 +60,51 @@ internal sealed class SecureLink : IDisposable
     private int _disposed;
 
     public string PeerName { get; private set; } = "";
+    /// <summary>The other PC's KeyShare version, or "" if it's too old to say.</summary>
+    public string PeerVersion { get; private set; } = "";
+    public static string MyVersion => Updater.Current.ToString(3);
+
+    private readonly long _startedAt = Environment.TickCount64;
+    private string? _closeReason;
+
+    /// <summary>Why the link ended, in plain words (set once, by whatever ended it first).</summary>
+    public string CloseReason => _closeReason ?? "closed";
+
+    /// <summary>How long the link was up, for the log.</summary>
+    public string Uptime
+    {
+        get
+        {
+            var t = TimeSpan.FromMilliseconds(Environment.TickCount64 - _startedAt);
+            return t.TotalHours >= 1 ? $"{(int)t.TotalHours} h {t.Minutes} min" : t.TotalMinutes >= 1 ? $"{(int)t.TotalMinutes} min" : $"{t.Seconds} s";
+        }
+    }
+
+    private void SetReason(string reason) => Interlocked.CompareExchange(ref _closeReason, reason, null);
+
+    /// <summary>Plain-words reason for a network error.</summary>
+    private static string Describe(Exception ex)
+    {
+        var se = ex as SocketException ?? ex.InnerException as SocketException;
+        return se?.SocketErrorCode switch
+        {
+            SocketError.ConnectionReset => "the connection was reset (by the other PC, a VPN or a firewall)",
+            SocketError.ConnectionAborted => "this PC's network stack aborted the connection (often a VPN or firewall)",
+            SocketError.TimedOut => "the network stopped delivering (TCP timeout)",
+            SocketError.NetworkUnreachable or SocketError.HostUnreachable or SocketError.NetworkDown => "the network went away",
+            not null => $"network error {se.SocketErrorCode}",
+            _ => ex is EndOfStreamException ? "the other PC closed the connection" : ex.Message,
+        };
+    }
+
+    /// <summary>Closes on purpose, telling the other PC why (best effort) so both logs agree.</summary>
+    public void Close(string reason)
+    {
+        SetReason(reason);
+        if (Volatile.Read(ref _disposed) != 0) return;
+        Send(Protocol.Bye(reason));
+        _ = Task.Delay(300).ContinueWith(_ => Dispose(), TaskScheduler.Default); // let the Bye go out
+    }
     public string PeerAddress { get; }
     public Task Completion { get; private set; } = Task.CompletedTask;
 
@@ -86,13 +131,13 @@ internal sealed class SecureLink : IDisposable
         var link = new SecureLink(tcp, sendKey, recvKey);
         try
         {
-            byte[] hello = Protocol.Hello(Environment.MachineName);
+            byte[] hello = Protocol.Hello(Environment.MachineName, MyVersion);
             if (isHost)
             {
                 byte[] first;
                 try { first = await link.ReadFrameAsync(ct); }
                 catch (CryptographicException) { throw new WrongCodeException("The other PC used a different share code."); }
-                link.PeerName = Protocol.ParseHello(first);
+                (link.PeerName, link.PeerVersion) = Protocol.ParseHello(first);
                 await link.WriteFrameAsync(hello, ct);
             }
             else
@@ -102,7 +147,7 @@ internal sealed class SecureLink : IDisposable
                 try { reply = await link.ReadFrameAsync(ct); }
                 catch (EndOfStreamException) { throw new WrongCodeException("The host rejected the share code."); }
                 catch (IOException) { throw new WrongCodeException("The host rejected the share code."); }
-                link.PeerName = Protocol.ParseHello(reply);
+                (link.PeerName, link.PeerVersion) = Protocol.ParseHello(reply);
             }
             return link;
         }
@@ -222,16 +267,26 @@ internal sealed class SecureLink : IDisposable
                 if (msg.Length == 0) continue;
                 if (msg[0] == (byte)Msg.Ping) { Send(Protocol.Pong(msg)); continue; }
                 if (msg[0] == (byte)Msg.Pong) { Interlocked.Exchange(ref _lastPong, Environment.TickCount64); NotePong(msg); continue; }
+                if (msg[0] == (byte)Msg.Bye) { SetReason("the other PC closed it: " + Encoding.UTF8.GetString(msg, 1, msg.Length - 1)); continue; }
                 try { onMessage(msg); }
                 catch (Exception ex) { Log.Error("Handling message", ex); }
             }
         }
-        catch (Exception ex) when (ex is OperationCanceledException or IOException or EndOfStreamException or ObjectDisposedException or SocketException)
+        catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException)
         {
-            // Normal disconnect.
+            // We closed it ourselves; the reason is already set.
+        }
+        catch (Exception ex) when (ex is IOException or EndOfStreamException or SocketException)
+        {
+            SetReason(Describe(ex));
+        }
+        catch (CryptographicException)
+        {
+            SetReason("a message didn't decrypt (corrupted on the way)");
         }
         catch (Exception ex)
         {
+            SetReason("error reading: " + ex.Message);
             Log.Error("Link read", ex);
         }
     }
@@ -264,11 +319,16 @@ internal sealed class SecureLink : IDisposable
                 if (!ready && a1.IsCompletedSuccessfully && a2.IsCompletedSuccessfully) break; // both closed
             }
         }
-        catch (Exception ex) when (ex is OperationCanceledException or IOException or ObjectDisposedException or SocketException)
+        catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException)
         {
+        }
+        catch (Exception ex) when (ex is IOException or SocketException)
+        {
+            SetReason(Describe(ex));
         }
         catch (Exception ex)
         {
+            SetReason("error sending: " + ex.Message);
             Log.Error("Link write", ex);
         }
     }
@@ -325,7 +385,7 @@ internal sealed class SecureLink : IDisposable
 
                 if (now - Interlocked.Read(ref _lastReceive) > IdleTimeout.TotalMilliseconds)
                 {
-                    Log.Info($"Link to {PeerName} timed out (nothing heard for {IdleTimeout.TotalSeconds:0} s)");
+                    SetReason($"nothing heard for {IdleTimeout.TotalSeconds:0} s (the other PC asleep or off the network?)");
                     return;
                 }
             }
@@ -337,6 +397,7 @@ internal sealed class SecureLink : IDisposable
 
     public void Dispose()
     {
+        SetReason("closed by this PC");
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         try { _cts.Cancel(); } catch { }
         _outbox.Writer.TryComplete();

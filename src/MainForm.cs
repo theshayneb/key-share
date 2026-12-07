@@ -86,6 +86,12 @@ internal sealed class MainForm : Form
         menu.Items.Add("Open KeyShare", null, (_, _) => ShowFromTray());
         _menuSwitch = menu.Items.Add("Switch PC", null, (_, _) => _capture?.Toggle());
         menu.Items.Add("Refresh taskbar icons", null, (_, _) => _ = TaskbarFixer.RefreshAsync("from the tray menu"));
+        menu.Items.Add("Open log", null, (_, _) =>
+        {
+            Log.Flush();
+            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Path.Combine(Log.Dir, "log.txt")) { UseShellExecute = true }); }
+            catch (Exception ex) { Log.Error("Opening log", ex); }
+        });
         _menuUpdate = menu.Items.Add("Check for updates", null, async (_, _) => await UpdateFromMenuAsync());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Exit", null, (_, _) => Close());
@@ -298,13 +304,17 @@ internal sealed class MainForm : Form
             capture.ReturnedByKey += () => OnUi(CursorLocator.ShowAtCursor);
             capture.HooksFailed += _ => OnUi(() => SetStatus("Lost the keyboard and mouse hooks. Click Stop sharing, then Start sharing."));
             host.Status += s => OnUi(() => SetStatus(s));
-            host.Connected += name => OnUi(() =>
+            host.Connected += (name, version) => OnUi(() =>
             {
                 SetStatus($"Connected to {name}. Move the mouse to the {SideWord()} edge to control it.");
-                _tray.ShowBalloonTip(3000, "KeyShare", $"{name} connected.", ToolTipIcon.Info);
+                // A quick reconnect after a network blip needn't announce itself.
+                bool quiet = Environment.TickCount64 - _lastDisconnectAt < 120_000;
+                bool warned = CheckPeerVersion(name, version);
+                if (!quiet && !warned) _tray.ShowBalloonTip(3000, "KeyShare", $"{name} connected.", ToolTipIcon.Info);
             });
             host.Disconnected += () => OnUi(() =>
             {
+                _lastDisconnectAt = Environment.TickCount64;
                 _capture?.ForceLocal();
                 SetStatus("The other PC disconnected. Waiting for it to come back…");
             });
@@ -368,6 +378,7 @@ internal sealed class MainForm : Form
         });
         client.Status += s => OnUi(() => SetStatus(s));
         client.ClipboardChunk += ReceiveClipboard;
+        client.Connected += (name, version) => OnUi(() => CheckPeerVersion(name, version));
         client.ArrivedByKey += () => OnUi(CursorLocator.ShowAtCursor);
         client.ActiveChanged += active => OnUi(() => _tray.Text = active ? "KeyShare: controlled remotely" : "KeyShare");
         _client = client;
@@ -556,6 +567,30 @@ internal sealed class MainForm : Form
         _displayTimer.Stop();
         _displayTimer.Start();
     });
+
+    private long _lastDisconnectAt = long.MinValue / 2;
+    private string? _warnedVersion;
+
+    /// <summary>
+    /// Warns (once per version seen) when the other PC runs a different KeyShare.
+    /// Mismatched versions are a common cause of extra disconnects: older ones
+    /// gave up on the connection much sooner.
+    /// </summary>
+    /// <returns>true if it showed a warning.</returns>
+    private bool CheckPeerVersion(string name, string version)
+    {
+        string mine = SecureLink.MyVersion;
+        if (version == mine) return false;
+        string theirs = version.Length > 0 ? version : "an older version";
+        Log.Info($"{name} runs KeyShare {theirs}; this PC runs {mine}");
+        SetStatus($"Connected to {name}, but it runs KeyShare {theirs} and this PC runs {mine}. Update both to the same version " +
+                  "(tray menu, Check for updates) for the steadiest connection.");
+        if (_warnedVersion == version) return true;
+        _warnedVersion = version;
+        _tray.ShowBalloonTip(10_000, "KeyShare versions differ",
+            $"{name} runs KeyShare {theirs}; this PC runs {mine}. Update the older one (tray menu, Check for updates).", ToolTipIcon.Warning);
+        return true;
+    }
 
     private void ReinstallHooks()
     {

@@ -48,7 +48,10 @@ internal sealed class ClientService : IDisposable
     public void SendBulk(byte[] message) => _link?.SendBulk(message);
 
     /// <summary>Drops the link and reconnects right away (used after waking from sleep).</summary>
-    public void Reconnect() => _link?.Dispose();
+    public void Reconnect() => _link?.Close("woke from sleep");
+
+    /// <summary>Connected: the other PC's name and KeyShare version ("" if too old to say).</summary>
+    public event Action<string, string>? Connected;
 
     private async Task RunAsync(CancellationToken ct)
     {
@@ -130,7 +133,8 @@ internal sealed class ClientService : IDisposable
         _lastGood = (ep, link.PeerName);
         HostRemembered?.Invoke($"{ep}|{link.PeerName}");
         Status?.Invoke($"Connected to {link.PeerName}");
-        Log.Info($"Connected to {link.PeerName} ({link.PeerAddress})");
+        Log.Info($"Connected to {link.PeerName} ({link.PeerAddress}, KeyShare {(link.PeerVersion.Length > 0 ? link.PeerVersion : "older than 1.1.2")})");
+        Connected?.Invoke(link.PeerName, link.PeerVersion);
         link.StallChanged += stalled => Status?.Invoke(stalled
             ? $"The connection to {link.PeerName} is stuck (Wi-Fi or VPN?). Waiting for it…"
             : $"Connected to {link.PeerName}");
@@ -147,7 +151,7 @@ internal sealed class ClientService : IDisposable
         _injector.ReleaseAll();
         if (!ct.IsCancellationRequested)
         {
-            Log.Info($"Disconnected from {link.PeerName}");
+            Log.Info($"Disconnected from {link.PeerName} after {link.Uptime}: {link.CloseReason}");
             Status?.Invoke($"Lost connection to {link.PeerName}. Reconnecting…");
         }
         return Outcome.Connected;
@@ -216,7 +220,7 @@ internal sealed class ClientService : IDisposable
     public void Dispose()
     {
         _cts.Cancel();
-        _link?.Dispose();
+        _link?.Close("KeyShare was stopped");
         _injector.ReleaseAll();
     }
 }

@@ -16,7 +16,7 @@ internal sealed class HostService : IDisposable
     private SecureLink? _current;
 
     public event Action<string>? Status;
-    public event Action<string>? Connected;    // peer name
+    public event Action<string, string>? Connected;    // peer name, peer KeyShare version ("" if too old to say)
     public event Action? Disconnected;
     public event Action<float>? ReturnRequested;
     public event Action<byte[]>? ClipboardChunk; // raised on a network thread
@@ -32,7 +32,11 @@ internal sealed class HostService : IDisposable
     public void SendBulk(byte[] message) => Volatile.Read(ref _current)?.SendBulk(message);
 
     /// <summary>Drops the current link (after waking from sleep, it's probably dead). The other PC reconnects.</summary>
-    public void DropLink() => Volatile.Read(ref _current)?.Dispose();
+    public void DropLink() => Volatile.Read(ref _current)?.Close("woke from sleep");
+
+    // At most a few handshakes at once, and a failed one keeps its slot for a second:
+    // a stray or slow connection can't hold up the real one, and guessing codes stays slow.
+    private readonly SemaphoreSlim _handshakes = new(4);
 
     public void Start()
     {
@@ -52,46 +56,52 @@ internal sealed class HostService : IDisposable
             catch (OperationCanceledException) { break; }
             catch (ObjectDisposedException) { break; }
             catch (Exception ex) { Log.Error("Accept", ex); await Task.Delay(500, CancellationToken.None); continue; }
+            _ = HandshakeAsync(tcp, ct); // each in parallel, so one slow connection doesn't block the next
+        }
+    }
 
-            string from = tcp.Client.RemoteEndPoint?.ToString() ?? "?";
-            try
-            {
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                timeout.CancelAfter(TimeSpan.FromSeconds(10));
-                var link = await SecureLink.EstablishAsync(tcp, _code, isHost: true, timeout.Token);
-                Adopt(link);
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                tcp.Dispose();
-                break;
-            }
-            catch (Exception ex)
-            {
-                tcp.Dispose();
-                Log.Info($"Refused {from}: {ex.Message}");
-                if (ex is WrongCodeException) Status?.Invoke($"Refused {from}: wrong share code.");
-                // Slow down guessing: at most one failed attempt per second.
-                try { await Task.Delay(1000, ct); } catch (OperationCanceledException) { break; }
-            }
+    private async Task HandshakeAsync(TcpClient tcp, CancellationToken ct)
+    {
+        string from = tcp.Client.RemoteEndPoint?.ToString() ?? "?";
+        try { await _handshakes.WaitAsync(ct); }
+        catch (OperationCanceledException) { tcp.Dispose(); return; }
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(10));
+            var link = await SecureLink.EstablishAsync(tcp, _code, isHost: true, timeout.Token);
+            Adopt(link);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            tcp.Dispose();
+        }
+        catch (Exception ex)
+        {
+            tcp.Dispose();
+            Log.Info($"Refused {from}: {ex.Message}");
+            if (ex is WrongCodeException) Status?.Invoke($"Refused {from}: wrong share code.");
+            try { await Task.Delay(1000, ct); } catch (OperationCanceledException) { } // slows down guessing
+        }
+        finally
+        {
+            _handshakes.Release();
         }
     }
 
     private void Adopt(SecureLink link)
     {
         var old = Interlocked.Exchange(ref _current, link);
-        old?.Dispose();
+        old?.Close($"a new connection from {link.PeerAddress} replaced it");
         link.StallChanged += stalled => { if (Volatile.Read(ref _current) == link) StallChanged?.Invoke(link.PeerName, stalled); };
         link.Start(OnMessage);
-        Log.Info($"Connected to {link.PeerName} ({link.PeerAddress})");
-        Connected?.Invoke(link.PeerName);
+        Log.Info($"Connected to {link.PeerName} ({link.PeerAddress}, KeyShare {(link.PeerVersion.Length > 0 ? link.PeerVersion : "older than 1.1.2")})");
+        Connected?.Invoke(link.PeerName, link.PeerVersion);
         link.Completion.ContinueWith(_ =>
         {
+            Log.Info($"Disconnected from {link.PeerName} after {link.Uptime}: {link.CloseReason}");
             if (Interlocked.CompareExchange(ref _current, null, link) == link)
-            {
-                Log.Info($"Disconnected from {link.PeerName}");
                 Disconnected?.Invoke();
-            }
         }, TaskScheduler.Default);
     }
 
@@ -109,6 +119,6 @@ internal sealed class HostService : IDisposable
     {
         _cts.Cancel();
         try { _listener?.Stop(); } catch { }
-        Interlocked.Exchange(ref _current, null)?.Dispose();
+        Interlocked.Exchange(ref _current, null)?.Close("KeyShare was stopped");
     }
 }
