@@ -125,7 +125,7 @@ internal sealed class MainForm : Form
         _ = CheckUnlockVersionAsync();
 
         // In-app updates: a little after start, and once a day after that.
-        _tray.BalloonTipClicked += async (_, _) => { if (_update != null) await InstallUpdateAsync(_update); };
+        _tray.BalloonTipClicked += async (_, _) => { if (_update != null && _tray.BalloonTipTitle == "KeyShare update") await InstallUpdateAsync(_update); };
         var updateTimer = new System.Windows.Forms.Timer { Interval = 15_000 };
         updateTimer.Tick += async (_, _) => { updateTimer.Interval = 24 * 60 * 60 * 1000; await CheckForUpdateAsync(quiet: true); };
         updateTimer.Start();
