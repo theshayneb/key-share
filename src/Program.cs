@@ -15,6 +15,12 @@ internal static class Program
         }
         if (args.Contains("--install-service")) { Environment.ExitCode = UnlockService.InstallFromCommandLine(); return; }
         if (args.Contains("--uninstall-service")) { Environment.ExitCode = UnlockService.UninstallFromCommandLine(); return; }
+        if (args.Contains("--swap-update"))
+        {
+            int at = Array.IndexOf(args, "--swap-update");
+            Environment.ExitCode = at + 1 < args.Length ? Updater.SwapFromCommandLine(args[at + 1]) : 1;
+            return;
+        }
 
         Updater.CleanUp();
         using var single = new Mutex(true, @"Local\KeyShare-single-instance", out bool first);

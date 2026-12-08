@@ -169,7 +169,11 @@ internal static class UnlockService
         sc.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(20));
     }
 
-    /// <summary>Ends any KeyShare process still running from the install folder (a helper left behind).</summary>
+    /// <summary>
+    /// Ends any lock-screen helper still running from the install folder. Helpers run as
+    /// SYSTEM; the KeyShare app itself never does, even if someone keeps it in the same
+    /// folder, so it is left alone.
+    /// </summary>
     private static void StopLeftoverHelpers()
     {
         try { Process.EnterDebugMode(); } catch { } // lets an administrator end SYSTEM processes
@@ -182,6 +186,7 @@ internal static class UnlockService
                 string? path = null;
                 try { path = p.MainModule?.FileName; } catch { }
                 if (path == null || !Path.GetFullPath(path).StartsWith(dir, StringComparison.OrdinalIgnoreCase)) continue;
+                if (!RunsAsSystem(p)) continue;
                 try
                 {
                     p.Kill();
@@ -196,19 +201,73 @@ internal static class UnlockService
         }
     }
 
-    /// <summary>Removes older copies; any still in use are deleted by Windows at the next restart.</summary>
+    private static bool RunsAsSystem(Process p)
+    {
+        if (!OpenProcessToken(p.Handle, 0x0008 /* TOKEN_QUERY */, out var token)) return false;
+        try
+        {
+            using var id = new System.Security.Principal.WindowsIdentity(token);
+            return id.User?.IsWellKnown(System.Security.Principal.WellKnownSidType.LocalSystemSid) == true;
+        }
+        catch { return false; }
+        finally { CloseHandle(token); }
+    }
+
+    /// <summary>
+    /// Removes older helper copies (KeyShare-&lt;hash&gt;.exe); any still in use are deleted by Windows
+    /// at the next restart. A plain KeyShare.exe here may be the app itself (some people keep it
+    /// in Program Files): it's removed only if it isn't the app that started this, and never
+    /// scheduled for deletion.
+    /// </summary>
     private static void DeleteOtherCopies(string? keep)
     {
         if (!Directory.Exists(InstallDir)) return;
+        string app = Path.GetFullPath(Environment.ProcessPath!);
+        ForgetPendingDelete(app);
         foreach (var file in Directory.GetFiles(InstallDir, "KeyShare*.exe*"))
         {
-            if (keep != null && string.Equals(Path.GetFullPath(file), Path.GetFullPath(keep), StringComparison.OrdinalIgnoreCase)) continue;
+            string full = Path.GetFullPath(file);
+            if (keep != null && string.Equals(full, Path.GetFullPath(keep), StringComparison.OrdinalIgnoreCase)) continue;
+            if (string.Equals(full, app, StringComparison.OrdinalIgnoreCase)) continue;
+            bool helperCopy = Path.GetFileName(file).StartsWith("KeyShare-", StringComparison.OrdinalIgnoreCase);
             try { File.Delete(file); }
-            catch (Exception)
+            catch (Exception) when (helperCopy)
             {
                 MoveFileEx(file, null, 4 /* MOVEFILE_DELAY_UNTIL_REBOOT */);
                 Log.Info($"{Path.GetFileName(file)} is in use; Windows will delete it at the next restart");
             }
+            catch (Exception) { } // not ours to force
+        }
+    }
+
+    /// <summary>
+    /// Cancels a "delete at next restart" that an earlier version may have scheduled for
+    /// <paramref name="path"/> (it could hit the app itself when kept in Program Files). Needs admin.
+    /// </summary>
+    internal static void ForgetPendingDelete(string path)
+    {
+        try
+        {
+            using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Session Manager", writable: true);
+            if (key?.GetValue("PendingFileRenameOperations") is not string[] ops) return;
+            // Pairs of (file, new name); an empty new name means "delete".
+            var kept = new List<string>();
+            bool removed = false;
+            for (int i = 0; i + 1 < ops.Length; i += 2)
+            {
+                string from = ops[i].StartsWith(@"\??\") ? ops[i][4..] : ops[i];
+                if (ops[i + 1].Length == 0 && string.Equals(from, path, StringComparison.OrdinalIgnoreCase)) { removed = true; continue; }
+                kept.Add(ops[i]);
+                kept.Add(ops[i + 1]);
+            }
+            if (!removed) return;
+            if (kept.Count == 0) key.DeleteValue("PendingFileRenameOperations", false);
+            else key.SetValue("PendingFileRenameOperations", kept.ToArray(), Microsoft.Win32.RegistryValueKind.MultiString);
+            Log.Info($"Cancelled a scheduled deletion of {path}");
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Checking scheduled deletions", ex);
         }
     }
 

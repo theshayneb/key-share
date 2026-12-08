@@ -40,21 +40,84 @@ internal static class Updater
 
     private static Version Normal(Version v) => new(v.Major, v.Minor, Math.Max(v.Build, 0), Math.Max(v.Revision, 0));
 
-    /// <summary>Downloads the release and puts it in this .exe's place, then starts it. The caller exits next.</summary>
+    /// <summary>
+    /// Downloads the release and puts it in this .exe's place, then starts it. The caller exits next.
+    /// The download goes to the temp folder first. If this .exe lives somewhere only administrators
+    /// can change (such as Program Files), the swap runs as administrator, which shows one UAC prompt.
+    /// </summary>
     internal static async Task InstallAsync(Release release)
     {
-        string exe = ExePath, fresh = exe + ".new", old = exe + ".old";
+        string exe = ExePath;
+        string download = Path.Combine(Path.GetTempPath(), $"KeyShare-{release.Version.ToString(3)}-{Guid.NewGuid():N}.exe");
         using (var http = Client())
         {
             byte[] bytes = await http.GetByteArrayAsync(release.Url);
             if (bytes.Length < 10_000 || bytes[0] != 'M' || bytes[1] != 'Z') throw new IOException("The download isn't a program.");
-            await File.WriteAllBytesAsync(fresh, bytes);
+            await File.WriteAllBytesAsync(download, bytes);
         }
+        try
+        {
+            if (CanWriteIn(Path.GetDirectoryName(exe)!))
+            {
+                Swap(download, exe);
+            }
+            else
+            {
+                Log.Info($"{Path.GetDirectoryName(exe)} needs administrator permission; asking for it to update");
+                if (!await UnlockService.RunElevatedAsync($"--swap-update \"{download}\""))
+                    throw new IOException($"KeyShare is in {Path.GetDirectoryName(exe)}, which needs administrator permission to update, and the update didn't get it.");
+            }
+        }
+        finally
+        {
+            try { File.Delete(download); } catch { }
+        }
+        Process.Start(new ProcessStartInfo(exe, "--updated") { UseShellExecute = false });
+    }
+
+    /// <summary>Run as administrator by <see cref="InstallAsync"/>: puts the downloaded copy in place of this .exe.</summary>
+    internal static int SwapFromCommandLine(string download)
+    {
+        try
+        {
+            Swap(download, ExePath);
+            UnlockService.ForgetPendingDelete(Path.GetFullPath(ExePath)); // in case an old version scheduled one
+            Log.Info($"Updated {ExePath} as administrator");
+            Log.Flush();
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Updating as administrator", ex);
+            Log.Flush();
+            MessageBox.Show("Couldn't update KeyShare:\n\n" + ex.Message, "KeyShare", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return 1;
+        }
+    }
+
+    /// <summary>A running .exe can be renamed but not overwritten: move it aside, then copy the new one in.</summary>
+    private static void Swap(string download, string exe)
+    {
+        string old = exe + ".old";
         if (File.Exists(old)) File.Delete(old);
         File.Move(exe, old);
-        try { File.Move(fresh, exe); }
+        try { File.Copy(download, exe); }
         catch { File.Move(old, exe); throw; } // put this one back
-        Process.Start(new ProcessStartInfo(exe, "--updated") { UseShellExecute = false });
+    }
+
+    private static bool CanWriteIn(string folder)
+    {
+        string probe = Path.Combine(folder, $".keyshare-write-test-{Guid.NewGuid():N}");
+        try
+        {
+            File.WriteAllBytes(probe, []);
+            File.Delete(probe);
+            return true;
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        {
+            return false;
+        }
     }
 
     /// <summary>At start: the copy an update replaced is no longer running, so it can go.</summary>
