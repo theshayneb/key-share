@@ -7,19 +7,28 @@ namespace KeyShare;
 /// <summary>Where the other PC sits relative to the host's screen.</summary>
 internal enum Side : byte { Left = 0, Right = 1, Top = 2, Bottom = 3 }
 
+/// <summary>Where the pointer appears on a PC that gets control.</summary>
+internal enum EnterAt : byte
+{
+    NearEdge = 0, // the edge facing the sharing PC (coming from it, or from a PC nearer to it)
+    Center = 1,   // the switch key
+    FarEdge = 2,  // the edge facing away (coming back from a PC further along the row)
+}
+
 internal enum Msg : byte
 {
     Move = 1,     // host -> client: int16 dx, int16 dy
     Button = 2,   // host -> client: byte button (0 L, 1 R, 2 M, 3 X1, 4 X2), byte down
     Wheel = 3,    // host -> client: int16 delta, byte horizontal
     Key = 4,      // host -> client: uint16 vk, uint16 scan, byte flags (1 = up, 2 = extended)
-    Enter = 5,    // host -> client: byte center, byte side, float position along the edge (0..1)
+    Enter = 5,    // host -> client: byte EnterAt, byte side, float position along the edge (0..1)
     Leave = 6,    // host -> client: control went back to the host
     Return = 7,   // client -> host: float position along the edge (0..1)
     Ping = 8,     // either way, every second: uint32 number. Answered with Pong.
     Pong = 11,    // answer to Ping: the same number. Shows the link is really moving.
     Clip = 9,     // either way: one chunk of clipboard contents (see ClipboardSync)
     Activity = 10, // either way: "someone is using me", so the other PC doesn't time out
+    Onward = 13,  // client -> host: the pointer went off the far edge (away from the host), float position along it
     Bye = 12,     // either way, just before closing on purpose: UTF-8 reason (for the other PC's log)
     Hello = 0x10, // handshake: UTF-8 machine name, then NUL and the KeyShare version (1.1.2+)
 }
@@ -67,13 +76,21 @@ internal static class Protocol
         return b;
     }
 
-    public static byte[] Enter(bool center, Side side, float along)
+    public static byte[] Enter(EnterAt at, Side side, float along)
     {
         var b = new byte[7];
         b[0] = (byte)Msg.Enter;
-        b[1] = center ? (byte)1 : (byte)0;
+        b[1] = (byte)at;
         b[2] = (byte)side;
         BinaryPrimitives.WriteSingleLittleEndian(b.AsSpan(3), along);
+        return b;
+    }
+
+    public static byte[] Onward(float along)
+    {
+        var b = new byte[5];
+        b[0] = (byte)Msg.Onward;
+        BinaryPrimitives.WriteSingleLittleEndian(b.AsSpan(1), along);
         return b;
     }
 

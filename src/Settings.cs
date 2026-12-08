@@ -15,6 +15,8 @@ internal sealed class Settings
     public bool ShareClipboard { get; set; } = true;
     public bool StayAwakeTogether { get; set; } = true;
     public bool FixTaskbarOnDisplayChange { get; set; } = true;
+    /// <summary>Where each joined PC sits, by PC name: "Left:1" is next to this screen on the left, "Left:2" beyond that.</summary>
+    public Dictionary<string, string> Places { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public int SwitchMods { get; set; } = SwitchKey.Default.Mods;
     public int SwitchVk { get; set; } = SwitchKey.Default.Vk;
     public int SwitchButton { get; set; } = SwitchKey.Default.Button;

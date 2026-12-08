@@ -20,7 +20,7 @@ internal sealed class InputCapture : IDisposable
     private const int VK_LCONTROL = 0xA2, VK_RCONTROL = 0xA3, VK_LMENU = 0xA4, VK_RMENU = 0xA5,
         VK_LSHIFT = 0xA0, VK_RSHIFT = 0xA1, VK_LWIN = 0x5B, VK_RWIN = 0x5C;
 
-    private readonly Func<bool> _isConnected;
+    private readonly HostService _host;
     private readonly Action<byte[]> _send;
     private readonly HookProc _keyProc, _mouseProc; // held in fields so the GC never collects them
     private IntPtr _keyHook, _mouseHook;
@@ -40,8 +40,6 @@ internal sealed class InputCapture : IDisposable
     private readonly byte[] _buttonOwner = new byte[5];
 
     private volatile SwitchKey _switchKey = SwitchKey.Default;
-    private volatile int _otherSide = (int)Side.Right;
-    public Side OtherSide { get => (Side)_otherSide; set => _otherSide = (int)value; }
     public SwitchKey SwitchKey { get => _switchKey; set => _switchKey = value; }
     /// <summary>Installing the hooks failed after a wake or unlock.</summary>
     public event Action<Exception>? HooksFailed;
@@ -50,10 +48,11 @@ internal sealed class InputCapture : IDisposable
     public bool IsRemote => _remote;
     public event Action<bool>? RemoteChanged;
 
-    public InputCapture(Func<bool> isConnected, Action<byte[]> send)
+    /// <param name="host">Knows the joined PCs, decides which one gets control, and sends to it.</param>
+    public InputCapture(HostService host)
     {
-        _isConnected = isConnected;
-        _send = send;
+        _host = host;
+        _send = host.Send;
         _keyProc = KeyboardProc;
         _mouseProc = MouseProc;
 
@@ -127,27 +126,30 @@ internal sealed class InputCapture : IDisposable
 
     // ---- Switching ------------------------------------------------------
 
-    private void EnterRemote(bool center, float along)
+    /// <summary>Control is now on another PC (the host service already told it): park the local cursor.</summary>
+    private void GoRemote(string how)
     {
-        Log.Info(center ? "Control to the other PC (switch key)" : "Control to the other PC (edge)");
+        Log.Info($"Control to {_host.ActiveName} ({how})");
         _remote = true;
         var screen = Screen.PrimaryScreen?.Bounds ?? VirtualScreen();
         _park = new POINT(screen.Left + screen.Width / 2, screen.Top + screen.Height / 2);
         ClipCursor(IntPtr.Zero); // a game here may have fenced the cursor in
         SetCursorPos(_park.X, _park.Y);
-        _send(Protocol.Enter(center, OtherSide, along));
         RemoteChanged?.Invoke(true);
     }
 
-    /// <summary>Gives control back to this PC. <paramref name="along"/> &lt; 0 puts the cursor in the middle.</summary>
-    public void ReturnToLocal(float along, bool tellOther) => Post(() => ReturnToLocalCore(along, tellOther));
+    /// <summary>
+    /// Gives control back to this PC. <paramref name="along"/> &lt; 0 puts the cursor in the
+    /// middle; otherwise it appears on the edge of <paramref name="side"/>, where it came back.
+    /// </summary>
+    public void ReturnToLocal(float along, bool tellOther, Side side = Side.Left) => Post(() => ReturnToLocalCore(along, tellOther, side));
 
-    private void ReturnToLocalCore(float along, bool tellOther)
+    private void ReturnToLocalCore(float along, bool tellOther, Side side = Side.Left)
     {
         if (!_remote) return;
         _remote = false;
         Log.Info(along < 0 ? "Control back to this PC (switch key)" : "Control back to this PC (edge)");
-        if (tellOther) _send(Protocol.Leave);
+        _host.LeaveActive(tellOther);
 
         var vs = VirtualScreen();
         int x, y;
@@ -162,7 +164,7 @@ internal sealed class InputCapture : IDisposable
             along = Math.Clamp(along, 0f, 1f);
             int ax = vs.Left + (int)(along * (vs.Width - 1));
             int ay = vs.Top + (int)(along * (vs.Height - 1));
-            (x, y) = OtherSide switch
+            (x, y) = side switch
             {
                 Side.Left => (vs.Left + 3, ay),
                 Side.Right => (vs.Right - 4, ay),
@@ -177,7 +179,7 @@ internal sealed class InputCapture : IDisposable
         if (along < 0) ReturnedByKey?.Invoke();
     }
 
-    /// <summary>The link dropped: take control back without talking to the other PC.</summary>
+    /// <summary>The active PC's link dropped: take control back without talking to it.</summary>
     public void ForceLocal() => Post(() =>
     {
         if (_remote) ReturnToLocalCore(-1, tellOther: false);
@@ -187,23 +189,29 @@ internal sealed class InputCapture : IDisposable
 
     public void Toggle() => Post(ToggleCore);
 
+    /// <summary>The switch key: this PC, then each joined PC in turn, then back to this PC.</summary>
     private void ToggleCore()
     {
-        if (_remote) ReturnToLocalCore(-1, tellOther: true);
-        else if (_isConnected()) EnterRemote(center: true, 0.5f);
-        else Log.Info("Switch key pressed, but the other PC isn't connected");
+        if (_host.CycleNext())
+        {
+            if (!_remote) GoRemote("switch key");
+            else Log.Info($"Control to {_host.ActiveName} (switch key)");
+        }
+        else if (_remote) ReturnToLocalCore(-1, tellOther: false); // CycleNext already told the last PC
+        else Log.Info("Switch key pressed, but no other PC is connected");
     }
 
-    private bool HitsEdge(POINT p, out float along)
+    /// <summary>Is the pointer pushing against an edge that has a joined PC beyond it?</summary>
+    private bool HitsEdge(POINT p, out Side side, out float along)
     {
         var vs = VirtualScreen();
-        switch (OtherSide)
-        {
-            case Side.Left: along = (p.Y - vs.Top) / (float)vs.Height; return p.X <= vs.Left;
-            case Side.Right: along = (p.Y - vs.Top) / (float)vs.Height; return p.X >= vs.Right - 1;
-            case Side.Top: along = (p.X - vs.Left) / (float)vs.Width; return p.Y <= vs.Top;
-            default: along = (p.X - vs.Left) / (float)vs.Width; return p.Y >= vs.Bottom - 1;
-        }
+        // Cheap tests first: this runs on every mouse move.
+        if (p.X <= vs.Left) { side = Side.Left; along = (p.Y - vs.Top) / (float)vs.Height; }
+        else if (p.X >= vs.Right - 1) { side = Side.Right; along = (p.Y - vs.Top) / (float)vs.Height; }
+        else if (p.Y <= vs.Top) { side = Side.Top; along = (p.X - vs.Left) / (float)vs.Width; }
+        else if (p.Y >= vs.Bottom - 1) { side = Side.Bottom; along = (p.X - vs.Left) / (float)vs.Width; }
+        else { side = default; along = 0; return false; }
+        return _host.HasPeerOn(side);
     }
 
     private bool AnyButtonDown()
@@ -239,9 +247,9 @@ internal sealed class InputCapture : IDisposable
                 if (!_remote)
                 {
                     // No switching mid-drag, so snapping a window to the edge still works.
-                    if (!AnyButtonDown() && HitsEdge(m.pt, out float along) && _isConnected())
+                    if (!AnyButtonDown() && HitsEdge(m.pt, out var side, out float along) && _host.EnterFromHome(side, along))
                     {
-                        EnterRemote(center: false, along);
+                        GoRemote("edge");
                         return true;
                     }
                     return false;

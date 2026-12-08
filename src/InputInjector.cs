@@ -15,6 +15,9 @@ internal sealed class InputInjector
 
     /// <summary>Called when the cursor runs off the edge that leads back to the host.</summary>
     public Action<float>? RequestReturn { get; set; }
+    /// <summary>Called when the cursor runs off the far edge, towards a PC further along the row.</summary>
+    public Action<float>? RequestOnward { get; set; }
+    private long _lastOnward;
     public event Action<bool>? ActiveChanged;
     /// <summary>Control arrived by the switch key, so the cursor jumped to the middle of the screen.</summary>
     public event Action? ArrivedByKey;
@@ -26,10 +29,10 @@ internal sealed class InputInjector
             switch ((Msg)m[0])
             {
                 case Msg.Enter when m.Length >= 7:
-                    Enter(m[1] == 1, (Side)m[2], BinaryPrimitives.ReadSingleLittleEndian(m.AsSpan(3)));
+                    Enter((EnterAt)m[1], (Side)m[2], BinaryPrimitives.ReadSingleLittleEndian(m.AsSpan(3)));
                     break;
                 case Msg.Leave:
-                    Log.Info("Control went back to the other PC (switch key)");
+                    if (_active) Log.Info("Control moved on from this PC");
                     SetActive(false);
                     break;
                 case Msg.Move when m.Length >= 5:
@@ -55,8 +58,9 @@ internal sealed class InputInjector
         ActiveChanged?.Invoke(active);
     }
 
-    private void Enter(bool center, Side hostSide, float along)
+    private void Enter(EnterAt at, Side hostSide, float along)
     {
+        bool center = at == EnterAt.Center;
         _hostSide = hostSide;
         var vs = VirtualScreen();
         int x, y;
@@ -71,12 +75,15 @@ internal sealed class InputInjector
             along = Math.Clamp(along, 0f, 1f);
             int ax = vs.Left + (int)(along * (vs.Width - 1));
             int ay = vs.Top + (int)(along * (vs.Height - 1));
-            // The host's right edge leads to our left edge, and so on.
-            (x, y) = hostSide switch
+            // The host's right edge leads to our left edge, and so on. Coming back
+            // from a PC further along the row, we enter from the other (far) edge.
+            Side towardsHost = Opposite(hostSide);
+            Side edge = at == EnterAt.FarEdge ? hostSide : towardsHost;
+            (x, y) = edge switch
             {
-                Side.Right => (vs.Left + 2, ay),
-                Side.Left => (vs.Right - 3, ay),
-                Side.Bottom => (ax, vs.Top + 2),
+                Side.Left => (vs.Left + 2, ay),
+                Side.Right => (vs.Right - 3, ay),
+                Side.Top => (ax, vs.Top + 2),
                 _ => (ax, vs.Bottom - 3),
             };
         }
@@ -117,6 +124,23 @@ internal sealed class InputInjector
             Side.Bottom => ny < vs.Top,
             _ => ny > vs.Bottom - 1,
         };
+        // The far edge leads on to the next PC in the row, if the host has one there.
+        // Keep the pointer here and ask; the host answers with Leave if there is one.
+        bool onward = _hostSide switch
+        {
+            Side.Left => nx < vs.Left,
+            Side.Right => nx > vs.Right - 1,
+            Side.Top => ny < vs.Top,
+            _ => ny > vs.Bottom - 1,
+        };
+        if (onward && !AnyButtonDown() && Environment.TickCount64 - _lastOnward > 250)
+        {
+            _lastOnward = Environment.TickCount64;
+            RequestOnward?.Invoke(_hostSide is Side.Left or Side.Right
+                ? (p.Y - vs.Top) / (float)vs.Height
+                : (p.X - vs.Left) / (float)vs.Width);
+        }
+
         if (back && !AnyButtonDown())
         {
             float along = _hostSide is Side.Left or Side.Right
@@ -133,6 +157,14 @@ internal sealed class InputInjector
         _lastPos = new POINT(nx, ny);
         NudgeMouse();
     }
+
+    private static Side Opposite(Side s) => s switch
+    {
+        Side.Left => Side.Right,
+        Side.Right => Side.Left,
+        Side.Top => Side.Bottom,
+        _ => Side.Top,
+    };
 
     /// <summary>A zero-distance mouse move so apps see real mouse input at the new position (hover, drag and drop).</summary>
     private static void NudgeMouse() => InputSink.Send(Mouse(MOUSEEVENTF_MOVE, 0));

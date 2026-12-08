@@ -44,6 +44,13 @@ Copy `KeyShare.exe` to both PCs. There is no installer. Settings are kept in
    **Host address**.
 3. When Windows Firewall asks, allow KeyShare on **private networks**.
 
+**More than one other PC:** any number of PCs can join with the same code, and
+they all stay connected. Under **Other PCs**, the sharing PC lists each one with
+its side and its place in the row. For two PCs on the left, set one to "next
+to this screen" and the other to "2nd in the row": moving off this screen's
+left edge goes to the first, and off the first one's left edge goes on to the
+second. The clipboard is shared between all of them.
+
 Then:
 
 - Move the mouse off the edge you picked to control the other PC. Move it back
@@ -106,7 +113,7 @@ Then:
 - Windows doesn't let normal apps control windows that run as administrator,
   such as Task Manager or UAC prompts. To control those, run KeyShare as
   administrator on the PC being controlled. **Ctrl+Alt+Del** can't be sent.
-- One host and one joined PC. There's no file sharing.
+- There's no file sharing.
 - Problems are logged to `%APPDATA%\KeyShare\log.txt`.
 
 ## Lock-screen typing

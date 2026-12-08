@@ -15,6 +15,9 @@ internal sealed class MainForm : Form
     private readonly Button _btnCopy = new() { Text = "Copy", AutoSize = true };
     private readonly Button _btnNewCode = new() { Text = "New code", AutoSize = true };
     private readonly ComboBox _cbSide = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 110 };
+    /// <summary>One row per PC that has joined: where it sits.</summary>
+    private readonly FlowLayoutPanel _places = new() { FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false, Margin = new Padding(0) };
+    private readonly object _placesGate = new();
     private readonly Button _btnHost = new() { AutoSize = true, MinimumSize = new Size(140, 0) };
 
     private readonly GroupBox _joinBox = new() { Text = "Join", AutoSize = true, Dock = DockStyle.Top, Padding = new Padding(10) };
@@ -158,10 +161,10 @@ internal sealed class MainForm : Form
         _btnNewCode.Click += (_, _) => NewCode();
         _cbSide.SelectedIndexChanged += (_, _) =>
         {
-            _settings.OtherSide = (Side)_cbSide.SelectedIndex;
-            if (_capture != null) _capture.OtherSide = _settings.OtherSide;
+            _settings.OtherSide = (Side)_cbSide.SelectedIndex; // where newly joined PCs go
             _settings.Save();
         };
+        RebuildPlaces();
         _btnHost.Click += (_, _) => { if (_host == null) StartHost(); else StopAll(); };
         _btnJoin.Click += (_, _) => { if (_client == null) StartClient(); else StopAll(); };
         _tbCode.KeyDown += (_, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; if (_client == null) StartClient(); } };
@@ -187,8 +190,12 @@ internal sealed class MainForm : Form
         hostGrid.Controls.Add(Caption("Share code"), 0, 0);
         var codeRow = Row(_lblCode, _btnCopy, _btnNewCode);
         hostGrid.Controls.Add(codeRow, 1, 0);
-        hostGrid.Controls.Add(Caption("Other PC is"), 0, 1);
-        hostGrid.Controls.Add(Row(_cbSide, new Label { Text = "of this screen", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(3, 7, 3, 3) }), 1, 1);
+        hostGrid.Controls.Add(Caption("Other PCs"), 0, 1);
+        var placesBox = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false, Margin = new Padding(0) };
+        placesBox.Controls.Add(_places);
+        placesBox.Controls.Add(Row(new Label { Text = "PCs that join later go to the", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(3, 7, 3, 3) },
+            _cbSide, new Label { Text = "of this screen", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(3, 7, 3, 3) }));
+        hostGrid.Controls.Add(placesBox, 1, 1);
         hostGrid.Controls.Add(Caption("Switch key"), 0, 2);
         hostGrid.Controls.Add(Row(_lblSwitchKey, _btnSwitchKey), 1, 2);
         hostGrid.Controls.Add(_btnHost, 1, 3);
@@ -299,39 +306,41 @@ internal sealed class MainForm : Form
         StopAll();
         try
         {
-            var host = new HostService(_settings.HostCode);
-            var capture = new InputCapture(() => host.IsUsable, host.Send) { OtherSide = _settings.OtherSide, SwitchKey = _settings.SwitchKey };
+            var host = new HostService(_settings.HostCode, PlaceOf);
+            var capture = new InputCapture(host) { SwitchKey = _settings.SwitchKey };
             capture.ReturnedByKey += () => OnUi(CursorLocator.ShowAtCursor);
             capture.HooksFailed += _ => OnUi(() => SetStatus("Lost the keyboard and mouse hooks. Click Stop sharing, then Start sharing."));
-            host.Status += s => OnUi(() => SetStatus(s));
+            // Events from a host that has since been stopped are ignored (no more notes after Stop sharing).
+            host.Status += s => OnUi(() => { if (_host == host) SetStatus(s); });
             host.Connected += (name, version) => OnUi(() =>
             {
-                SetStatus($"Connected to {name}. Move the mouse to the {SideWord()} edge to control it.");
-                // A quick reconnect after a network blip needn't announce itself.
-                bool quiet = Environment.TickCount64 - _lastDisconnectAt < 120_000;
+                if (_host != host) return;
+                EnsurePlace(name);
+                RebuildPlaces();
+                SetStatus(ConnectedStatus(host));
                 bool warned = CheckPeerVersion(name, version);
-                if (!quiet && !warned) _tray.ShowBalloonTip(3000, "KeyShare", $"{name} connected.", ToolTipIcon.Info);
+                if (!warned) AnnounceConnected(name);
             });
-            host.Disconnected += () => OnUi(() =>
+            host.Disconnected += (name, wasActive) => OnUi(() =>
             {
-                _lastDisconnectAt = Environment.TickCount64;
-                _capture?.ForceLocal();
-                SetStatus("The other PC disconnected. Waiting for it to come back…");
+                if (_host != host) return;
+                _lastSeen[name] = Environment.TickCount64;
+                if (wasActive) _capture?.ForceLocal();
+                RebuildPlaces();
+                SetStatus(host.IsConnected ? ConnectedStatus(host) : "The other PCs disconnected. Waiting for them to come back…");
             });
             host.StallChanged += (name, stalled) => OnUi(() =>
             {
+                if (_host != host) return;
                 if (stalled)
                 {
                     // Bring the mouse home rather than leave it frozen on both PCs.
                     _capture?.ReturnToLocal(-1, tellOther: true);
-                    SetStatus($"The connection to {name} is stuck (Wi-Fi or VPN?). The mouse is back here; it'll reconnect by itself.");
+                    SetStatus($"The connection to {name} is stuck (Wi-Fi or VPN?). The mouse is back here; it'll recover by itself.");
                 }
-                else
-                {
-                    SetStatus($"Connected to {name}. Move the mouse to the {SideWord()} edge to control it.");
-                }
+                else SetStatus(ConnectedStatus(host));
             });
-            host.ReturnRequested += along => OnUi(() => _capture?.ReturnToLocal(along, tellOther: false));
+            host.ReturnedHome += (side, along) => OnUi(() => { if (_host == host) _capture?.ReturnToLocal(along, tellOther: false, side); });
             host.ClipboardChunk += ReceiveClipboard;
             capture.RemoteChanged += remote => OnUi(() => SetRemote(remote));
 
@@ -407,7 +416,7 @@ internal sealed class MainForm : Form
     {
         // Only "this PC is being used" goes out; the other PC decides whether to act on it.
         if (!Power.Enabled || !Power.InUse()) return;
-        _host?.Send(Protocol.Activity);
+        _host?.SendAll(Protocol.Activity);
         _client?.Send(Protocol.Activity);
     }
 
@@ -438,7 +447,7 @@ internal sealed class MainForm : Form
         {
             _capture?.ForceLocal();
             ReinstallHooks();
-            _host?.DropLink();     // the old connection didn't survive sleep
+            _host?.DropLinks();    // the old connections didn't survive sleep
             _client?.Reconnect();  // so start a fresh one now instead of waiting for a timeout
         });
     }
@@ -568,7 +577,6 @@ internal sealed class MainForm : Form
         _displayTimer.Start();
     });
 
-    private long _lastDisconnectAt = long.MinValue / 2;
     private string? _warnedVersion;
 
     /// <summary>
@@ -645,7 +653,7 @@ internal sealed class MainForm : Form
         _clipTimer.Stop();
         if (!_shareClipboard) return;
         Action<byte[]>? send = null;
-        if (_host is { IsConnected: true } h) send = h.SendBulk;
+        if (_host is { IsConnected: true } h) send = h.SendBulkAll;
         else if (_client is { IsConnected: true } c) send = c.SendBulk;
         if (send == null) return;
 
@@ -717,14 +725,126 @@ internal sealed class MainForm : Form
 
     private void SetRemote(bool remote)
     {
-        _lblStatus.Text = remote ? $"Controlling the other PC. {_settings.SwitchKey} comes back." : _baseStatus;
+        _lblStatus.Text = remote ? $"Controlling {_host?.ActiveName ?? "the other PC"}. {_settings.SwitchKey} moves on, and back here after the last PC." : _baseStatus;
         _tray.Text = remote ? "KeyShare: controlling the other PC" : "KeyShare";
     }
 
-    private string SideWord() => _settings.OtherSide switch
+    private static string SideWord(Side side) => side switch
     {
         Side.Left => "left", Side.Right => "right", Side.Top => "top", _ => "bottom",
     };
+
+    // ---- Where the joined PCs sit ---------------------------------------------
+
+    /// <summary>A PC's place. Called from network and hook threads, so it only reads.</summary>
+    private Place PlaceOf(string name)
+    {
+        lock (_placesGate)
+            return _settings.Places.TryGetValue(name, out var p) && TryParsePlace(p, out var place)
+                ? place
+                : new Place(_settings.OtherSide, 99); // not placed yet: EnsurePlace runs on connect
+    }
+
+    private static bool TryParsePlace(string s, out Place place)
+    {
+        place = default;
+        var parts = s.Split(':');
+        if (parts.Length != 2 || !Enum.TryParse<Side>(parts[0], out var side) || !int.TryParse(parts[1], out int order)) return false;
+        place = new Place(side, order);
+        return true;
+    }
+
+    /// <summary>A PC joining for the first time goes after the others on the default side.</summary>
+    private void EnsurePlace(string name)
+    {
+        lock (_placesGate)
+        {
+            if (_settings.Places.ContainsKey(name)) return;
+            int next = 1 + _settings.Places.Values
+                .Select(v => TryParsePlace(v, out var p) && p.Side == _settings.OtherSide ? p.Order : 0)
+                .DefaultIfEmpty(0).Max();
+            _settings.Places[name] = $"{_settings.OtherSide}:{next}";
+        }
+        _settings.Save();
+        Log.Info($"{name} placed: {PlaceOf(name).Side}, number {PlaceOf(name).Order}");
+    }
+
+    private void SetPlace(string name, Place place)
+    {
+        lock (_placesGate) _settings.Places[name] = $"{place.Side}:{place.Order}";
+        _settings.Save();
+    }
+
+    private static readonly string[] OrderNames = ["next to this screen", "2nd in the row", "3rd in the row", "4th in the row"];
+
+    /// <summary>Rebuilds the list of joined PCs with their side and position.</summary>
+    private void RebuildPlaces()
+    {
+        var connected = new HashSet<string>(_host?.PeerNames ?? [], StringComparer.OrdinalIgnoreCase);
+        List<string> names;
+        lock (_placesGate) names = _settings.Places.Keys.OrderBy(n => n).ToList();
+
+        _places.SuspendLayout();
+        var old = _places.Controls.Cast<Control>().ToArray();
+        _places.Controls.Clear();
+        foreach (var c in old) c.Dispose();
+        if (names.Count == 0)
+            _places.Controls.Add(new Label { Text = "None yet. They appear here when they join.", AutoSize = true, ForeColor = SystemColors.GrayText, Margin = new Padding(3, 7, 3, 3) });
+        foreach (var name in names)
+        {
+            var place = PlaceOf(name);
+            var side = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 80 };
+            side.Items.AddRange(["Left", "Right", "Above", "Below"]);
+            side.SelectedIndex = (int)place.Side;
+            var order = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 150 };
+            order.Items.AddRange(OrderNames);
+            order.SelectedIndex = Math.Clamp(place.Order - 1, 0, OrderNames.Length - 1);
+            void Changed(object? _, EventArgs __) => SetPlace(name, new Place((Side)side.SelectedIndex, order.SelectedIndex + 1));
+            side.SelectedIndexChanged += Changed;
+            order.SelectedIndexChanged += Changed;
+            var forget = new LinkLabel { Text = "Forget", AutoSize = true, Margin = new Padding(3, 7, 3, 3), Visible = !connected.Contains(name) };
+            forget.LinkClicked += (_, _) =>
+            {
+                lock (_placesGate) _settings.Places.Remove(name);
+                _settings.Save();
+                RebuildPlaces();
+            };
+            var label = new Label
+            {
+                Text = connected.Contains(name) ? name : name + " (not connected)",
+                AutoSize = true, MinimumSize = new Size(120, 0), Margin = new Padding(3, 7, 3, 3),
+                ForeColor = connected.Contains(name) ? SystemColors.ControlText : SystemColors.GrayText,
+            };
+            _places.Controls.Add(Row(label, side, new Label { Text = "of this screen,", AutoSize = true, Margin = new Padding(3, 7, 3, 3) }, order, forget));
+        }
+        _places.ResumeLayout();
+    }
+
+    private string ConnectedStatus(HostService host)
+    {
+        var names = host.PeerNames;
+        if (names.Count == 0) return "Waiting for the other PCs to join…";
+        var sides = names.Select(n => PlaceOf(n).Side).Distinct().Select(SideWord);
+        return $"Connected to {string.Join(" and ", names)}. Move the mouse off the {string.Join(" or ", sides)} edge to control {(names.Count == 1 ? "it" : "them")}.";
+    }
+
+    // ---- Notes in the corner -----------------------------------------------------
+
+    private readonly Dictionary<string, long> _lastSeen = new(StringComparer.OrdinalIgnoreCase);
+    private long _lastBalloonAt = long.MinValue / 2;
+
+    /// <summary>
+    /// "X connected", but only when it's news: not after a quick reconnect, and never
+    /// more than one note a minute, so a flaky link can't flood the notification area.
+    /// </summary>
+    private void AnnounceConnected(string name)
+    {
+        long now = Environment.TickCount64;
+        if (_lastSeen.TryGetValue(name, out long seen) && now - seen < 10 * 60_000) return;
+        if (now - _lastBalloonAt < 60_000) return;
+        _lastBalloonAt = now;
+        _tray.ShowBalloonTip(3000, "KeyShare", $"{name} connected.", ToolTipIcon.Info);
+    }
 
     private void OnUi(Action a)
     {

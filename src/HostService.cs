@@ -4,35 +4,161 @@ using System.Net.Sockets;
 
 namespace KeyShare;
 
+/// <summary>Where a joined PC sits: which side of this screen, and how far along that side (1 = next to it).</summary>
+internal readonly record struct Place(Side Side, int Order);
+
 /// <summary>
-/// Runs on the PC whose keyboard and mouse are shared: listens for the other PC,
-/// checks its share code, and keeps one link open at a time.
+/// Runs on the PC whose keyboard and mouse are shared. Any number of other PCs
+/// can join with the share code; each keeps its own link, so they never push
+/// each other off. Joined PCs are placed by side and order: two PCs on the
+/// left sit in a row, the first next to this screen and the second beyond it.
+/// Input goes to one of them at a time, the "active" one.
 /// </summary>
 internal sealed class HostService : IDisposable
 {
     private readonly string _code;
+    private readonly Func<string, Place> _placeOf;
     private readonly CancellationTokenSource _cts = new();
+    private readonly object _gate = new();
+    private readonly Dictionary<string, SecureLink> _links = new(StringComparer.OrdinalIgnoreCase);
     private TcpListener? _listener;
-    private SecureLink? _current;
+    private volatile SecureLink? _active;
 
     public event Action<string>? Status;
-    public event Action<string, string>? Connected;    // peer name, peer KeyShare version ("" if too old to say)
-    public event Action? Disconnected;
-    public event Action<float>? ReturnRequested;
-    public event Action<byte[]>? ClipboardChunk; // raised on a network thread
+    public event Action<string, string>? Connected;   // peer name, its KeyShare version ("" if too old to say)
+    public event Action<string, bool>? Disconnected;  // peer name, whether it was the active one
+    public event Action<string, bool>? StallChanged;  // peer name, stalled (only for the active one)
+    /// <summary>The active PC handed control back to this one: the side it's on, and where along the edge.</summary>
+    public event Action<Side, float>? ReturnedHome;
+    public event Action<byte[]>? ClipboardChunk;      // raised on a network thread
 
-    public HostService(string code) => _code = code;
+    /// <param name="placeOf">Where a PC (by name) sits. Called from network threads.</param>
+    public HostService(string code, Func<string, Place> placeOf)
+    {
+        _code = code;
+        _placeOf = placeOf;
+    }
 
-    public bool IsConnected => Volatile.Read(ref _current) != null;
-    /// <summary>Connected and the link is actually moving (not stuck on a network hiccup).</summary>
-    public bool IsUsable => Volatile.Read(ref _current) is { IsStalled: false };
-    public event Action<string, bool>? StallChanged; // peer name, stalled
+    // ---- Who is connected -------------------------------------------------
 
-    public void Send(byte[] message) => Volatile.Read(ref _current)?.Send(message);
-    public void SendBulk(byte[] message) => Volatile.Read(ref _current)?.SendBulk(message);
+    public bool IsConnected { get { lock (_gate) return _links.Count > 0; } }
 
-    /// <summary>Drops the current link (after waking from sleep, it's probably dead). The other PC reconnects.</summary>
-    public void DropLink() => Volatile.Read(ref _current)?.Close("woke from sleep");
+    public IReadOnlyList<string> PeerNames { get { lock (_gate) return _links.Keys.OrderBy(n => n).ToList(); } }
+
+    public string? ActiveName => _active?.PeerName;
+
+    /// <summary>Usable PCs on one side, nearest first.</summary>
+    private List<SecureLink> Row(Side side)
+    {
+        lock (_gate)
+            return _links.Values.Where(l => !l.IsStalled && _placeOf(l.PeerName).Side == side)
+                .OrderBy(l => _placeOf(l.PeerName).Order).ThenBy(l => l.PeerName).ToList();
+    }
+
+    /// <summary>Is there a usable PC off this side of the screen?</summary>
+    public bool HasPeerOn(Side side) => Row(side).Count > 0;
+
+    // ---- Sending ------------------------------------------------------------
+
+    /// <summary>Input goes to the active PC only.</summary>
+    public void Send(byte[] message) => _active?.Send(message);
+
+    public void SendAll(byte[] message) { foreach (var l in Snapshot()) l.Send(message); }
+
+    public void SendBulkAll(byte[] message) { foreach (var l in Snapshot()) l.SendBulk(message); }
+
+    private List<SecureLink> Snapshot() { lock (_gate) return _links.Values.ToList(); }
+
+    // ---- Moving between PCs -------------------------------------------------
+
+    /// <summary>The mouse left this screen across <paramref name="side"/>: hand control to the nearest PC there.</summary>
+    public bool EnterFromHome(Side side, float along)
+    {
+        var first = Row(side).FirstOrDefault();
+        if (first == null) return false;
+        _active = first;
+        first.Send(Protocol.Enter(EnterAt.NearEdge, side, along));
+        return true;
+    }
+
+    /// <summary>
+    /// The switch key: moves to the next PC (left side first, nearest first, then
+    /// right, above, below), entering in the middle of its screen.
+    /// </summary>
+    /// <returns>false when there's no next PC, meaning control goes back home.</returns>
+    public bool CycleNext()
+    {
+        var all = new[] { Side.Left, Side.Right, Side.Top, Side.Bottom }.SelectMany(Row).ToList();
+        var current = _active;
+        int i = current == null ? -1 : all.IndexOf(current);
+        current?.Send(Protocol.Leave);
+        _active = null;
+        if (i + 1 >= all.Count) return false;
+        var next = all[i + 1];
+        _active = next;
+        next.Send(Protocol.Enter(EnterAt.Center, _placeOf(next.PeerName).Side, 0.5f));
+        return true;
+    }
+
+    /// <summary>Takes control back from the active PC (switch key, lock, stall).</summary>
+    public void LeaveActive(bool tellIt)
+    {
+        var a = _active;
+        _active = null;
+        if (tellIt) a?.Send(Protocol.Leave);
+    }
+
+    private void OnMessage(SecureLink from, byte[] m)
+    {
+        switch ((Msg)m[0])
+        {
+            case Msg.Return when m.Length >= 5:
+                // The active PC's edge towards this screen: go to the PC before it, or home.
+                if (from != _active) return;
+                float back = BinaryPrimitives.ReadSingleLittleEndian(m.AsSpan(1));
+                var place = _placeOf(from.PeerName);
+                var row = Row(place.Side);
+                int i = row.IndexOf(from);
+                if (i > 0)
+                {
+                    _active = row[i - 1];
+                    row[i - 1].Send(Protocol.Enter(EnterAt.FarEdge, place.Side, back));
+                }
+                else
+                {
+                    _active = null;
+                    ReturnedHome?.Invoke(place.Side, back);
+                }
+                break;
+
+            case Msg.Onward when m.Length >= 5:
+                // The active PC's far edge: go on to the next PC in the row, if there is one.
+                if (from != _active) return;
+                var p = _placeOf(from.PeerName);
+                var r = Row(p.Side);
+                int k = r.IndexOf(from);
+                if (k < 0 || k + 1 >= r.Count) return;
+                from.Send(Protocol.Leave);
+                _active = r[k + 1];
+                r[k + 1].Send(Protocol.Enter(EnterAt.NearEdge, p.Side, BinaryPrimitives.ReadSingleLittleEndian(m.AsSpan(1))));
+                break;
+
+            case Msg.Clip:
+                ClipboardChunk?.Invoke(m);
+                // Pass it on to the other joined PCs too, so all of them share one clipboard.
+                foreach (var l in Snapshot()) if (l != from) l.SendBulk(m);
+                break;
+
+            case Msg.Activity:
+                Power.OtherPcActive();
+                break;
+        }
+    }
+
+    // ---- Connections ----------------------------------------------------------
+
+    /// <summary>Drops every link (after waking from sleep, they're probably dead). The other PCs reconnect.</summary>
+    public void DropLinks() { foreach (var l in Snapshot()) l.Close("woke from sleep"); }
 
     // At most a few handshakes at once, and a failed one keeps its slot for a second:
     // a stray or slow connection can't hold up the real one, and guessing codes stays slow.
@@ -44,7 +170,7 @@ internal sealed class HostService : IDisposable
         _listener.Start();
         _ = Task.Run(() => AcceptLoopAsync(_cts.Token));
         _ = Task.Run(() => Discovery.RespondAsync(s => Status?.Invoke(s), _cts.Token));
-        Status?.Invoke("Waiting for the other PC to join…");
+        Status?.Invoke("Waiting for the other PCs to join…");
     }
 
     private async Task AcceptLoopAsync(CancellationToken ct)
@@ -91,34 +217,41 @@ internal sealed class HostService : IDisposable
 
     private void Adopt(SecureLink link)
     {
-        var old = Interlocked.Exchange(ref _current, link);
-        old?.Close($"a new connection from {link.PeerAddress} replaced it");
-        link.StallChanged += stalled => { if (Volatile.Read(ref _current) == link) StallChanged?.Invoke(link.PeerName, stalled); };
-        link.Start(OnMessage);
+        SecureLink? old;
+        lock (_gate)
+        {
+            // Only the same PC reconnecting replaces a link; other PCs keep theirs.
+            _links.TryGetValue(link.PeerName, out old);
+            _links[link.PeerName] = link;
+        }
+        if (old != null)
+        {
+            if (_active == old) _active = null; // its screen was reset by the reconnect
+            old.Close($"it reconnected from {link.PeerAddress}");
+        }
+        link.StallChanged += stalled => { if (_active == link) StallChanged?.Invoke(link.PeerName, stalled); };
+        link.Start(m => OnMessage(link, m));
         Log.Info($"Connected to {link.PeerName} ({link.PeerAddress}, KeyShare {(link.PeerVersion.Length > 0 ? link.PeerVersion : "older than 1.1.2")})");
         Connected?.Invoke(link.PeerName, link.PeerVersion);
         link.Completion.ContinueWith(_ =>
         {
             Log.Info($"Disconnected from {link.PeerName} after {link.Uptime}: {link.CloseReason}");
-            if (Interlocked.CompareExchange(ref _current, null, link) == link)
-                Disconnected?.Invoke();
+            bool removed, wasActive = false;
+            lock (_gate)
+            {
+                removed = _links.TryGetValue(link.PeerName, out var current) && current == link && _links.Remove(link.PeerName);
+            }
+            if (_active == link) { _active = null; wasActive = true; }
+            if (removed || wasActive) Disconnected?.Invoke(link.PeerName, wasActive);
         }, TaskScheduler.Default);
-    }
-
-    private void OnMessage(byte[] m)
-    {
-        if (m[0] == (byte)Msg.Return && m.Length >= 5)
-            ReturnRequested?.Invoke(BinaryPrimitives.ReadSingleLittleEndian(m.AsSpan(1)));
-        else if (m[0] == (byte)Msg.Clip)
-            ClipboardChunk?.Invoke(m);
-        else if (m[0] == (byte)Msg.Activity)
-            Power.OtherPcActive();
     }
 
     public void Dispose()
     {
         _cts.Cancel();
         try { _listener?.Stop(); } catch { }
-        Interlocked.Exchange(ref _current, null)?.Close("KeyShare was stopped");
+        _active = null;
+        foreach (var l in Snapshot()) l.Close("KeyShare was stopped");
+        lock (_gate) _links.Clear();
     }
 }

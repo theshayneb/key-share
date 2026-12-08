@@ -140,6 +140,7 @@ internal sealed class ClientService : IDisposable
             : $"Connected to {link.PeerName}");
         _link = link;
         _injector.RequestReturn = along => link.Send(Protocol.Return(along));
+        _injector.RequestOnward = along => link.Send(Protocol.Onward(along));
         link.Start(m =>
         {
             if (m[0] == (byte)Msg.Clip) ClipboardChunk?.Invoke(m);
