@@ -169,6 +169,10 @@ common causes:
 - **"the network stopped delivering (TCP timeout)"**: Windows gave up retrying.
   Since 1.3.1 it keeps retrying for a minute, so this only appears after a real
   outage of that length (Wi-Fi dropping, a VPN reconnecting).
+- **"the network changed; switched to a new connection"**: the connection got
+  stuck while a fresh one worked straight away, typically when a VPN turns on
+  or off. Since 1.3.2 a PC that joined checks this after 3 seconds stuck and
+  switches over, instead of waiting for the old connection to time out.
 
 **Open log** shows the newest entries at the top (it writes
 `log (newest first).txt` next to `log.txt`, which stays oldest first).

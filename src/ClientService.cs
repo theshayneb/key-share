@@ -56,38 +56,18 @@ internal sealed class ClientService : IDisposable
     private async Task RunAsync(CancellationToken ct)
     {
         bool everConnected = false;
+        SecureLink? next = null; // a fresh connection that replaced a stuck one
         while (!ct.IsCancellationRequested)
         {
             try
             {
-                // Go straight back to the address that worked last time. It's
-                // quicker than searching the network, and works even where the
-                // search doesn't (some VPNs and routers block it).
-                bool done = false;
-                if (_address.Length == 0 && _lastGood is { } last)
+                var link = next ?? await ConnectAnyAsync(quiet: false, ct);
+                next = null;
+                if (link != null)
                 {
-                    var r = await SessionAsync(last.ep, last.name, TimeSpan.FromSeconds(3), ct);
-                    if (r == Outcome.Connected) { everConnected = true; done = true; }
-                }
-
-                if (!done)
-                {
-                    var targets = await FindTargetsAsync(ct);
-                    if (targets.Count == 0)
-                    {
-                        Status?.Invoke(_address.Length > 0
-                            ? $"Can't find {_address}. Retrying…"
-                            : "Looking for the host… (is it sharing, and on the same network?)");
-                    }
-                    foreach (var (ep, name) in targets)
-                    {
-                        if (_lastGood is { } lg && lg.ep.Equals(ep)) continue; // just tried it
-                        if (await SessionAsync(ep, name, TimeSpan.FromSeconds(5), ct) == Outcome.Connected)
-                        {
-                            everConnected = true;
-                            break;
-                        }
-                    }
+                    everConnected = true;
+                    next = await RunLinkAsync(link, ct);
+                    if (next != null) continue; // switch straight over, no pause
                 }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -105,38 +85,73 @@ internal sealed class ClientService : IDisposable
         }
     }
 
-    private enum Outcome { CouldNotConnect, Connected }
-
-    /// <summary>Connects to one host and runs the session until it ends.</summary>
-    private async Task<Outcome> SessionAsync(IPEndPoint ep, string name, TimeSpan timeout, CancellationToken ct)
+    /// <summary>
+    /// Connects to the host: first the address that worked last time (quicker than
+    /// searching, and works where the search is blocked, as on some VPNs and routers),
+    /// then whatever the search finds. Null if nothing answered.
+    /// </summary>
+    /// <param name="quiet">Leave the status line alone (a background attempt while still connected).</param>
+    private async Task<SecureLink?> ConnectAnyAsync(bool quiet, CancellationToken ct)
     {
-        Status?.Invoke($"Connecting to {name}…");
-        SecureLink link;
+        if (_address.Length == 0 && _lastGood is { } last)
+        {
+            var link = await TryConnectAsync(last.ep, last.name, TimeSpan.FromSeconds(3), quiet, ct);
+            if (link != null) return link;
+        }
+        var targets = await FindTargetsAsync(ct);
+        if (targets.Count == 0 && !quiet)
+        {
+            Status?.Invoke(_address.Length > 0
+                ? $"Can't find {_address}. Retrying…"
+                : "Looking for the host… (is it sharing, and on the same network?)");
+        }
+        foreach (var (ep, name) in targets)
+        {
+            if (_address.Length == 0 && _lastGood is { } lg && lg.ep.Equals(ep)) continue; // just tried it
+            var link = await TryConnectAsync(ep, name, TimeSpan.FromSeconds(5), quiet, ct);
+            if (link != null) return link;
+        }
+        return null;
+    }
+
+    private async Task<SecureLink?> TryConnectAsync(IPEndPoint ep, string name, TimeSpan timeout, bool quiet, CancellationToken ct)
+    {
+        if (!quiet) Status?.Invoke($"Connecting to {name}…");
         try
         {
-            link = await ConnectAsync(ep, timeout, ct);
+            return await ConnectAsync(ep, timeout, ct);
         }
         catch (WrongCodeException ex)
         {
-            Status?.Invoke($"{name}: {ex.Message} Check the code.");
+            if (!quiet) Status?.Invoke($"{name}: {ex.Message} Check the code.");
             LogOnce($"Connect to {name} ({ep}): {ex.Message}");
-            return Outcome.CouldNotConnect;
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
             LogOnce($"Connect to {name} ({ep}) failed: {ex.Message}");
-            Status?.Invoke($"Couldn't connect to {name}: {Short(ex)}");
-            return Outcome.CouldNotConnect;
+            if (!quiet) Status?.Invoke($"Couldn't connect to {name}: {Short(ex)}");
         }
+        return null;
+    }
 
+    /// <summary>
+    /// Runs a session until the link ends. Returns a fresh link if one replaced this
+    /// one because it got stuck while the network still worked; otherwise null.
+    /// </summary>
+    private async Task<SecureLink?> RunLinkAsync(SecureLink link, CancellationToken ct)
+    {
+        var ep = link.RemoteEndPoint;
         _lastLogged = null;
-        _lastGood = (ep, link.PeerName);
-        HostRemembered?.Invoke($"{ep}|{link.PeerName}");
+        if (ep != null)
+        {
+            _lastGood = (ep, link.PeerName);
+            HostRemembered?.Invoke($"{ep}|{link.PeerName}");
+        }
         Status?.Invoke($"Connected to {link.PeerName}");
         Log.Info($"Connected to {link.PeerName} ({link.PeerAddress}, KeyShare {(link.PeerVersion.Length > 0 ? link.PeerVersion : "older than 1.1.2")})");
         Connected?.Invoke(link.PeerName, link.PeerVersion);
         link.StallChanged += stalled => Status?.Invoke(stalled
-            ? $"The connection to {link.PeerName} is stuck (Wi-Fi or VPN?). Waiting for it…"
+            ? $"The connection to {link.PeerName} is stuck (Wi-Fi or VPN?). Checking…"
             : $"Connected to {link.PeerName}");
         _link = link;
         _injector.RequestReturn = along => link.Send(Protocol.Return(along));
@@ -148,15 +163,58 @@ internal sealed class ClientService : IDisposable
             else if (m[0] == (byte)Msg.MonitorInput && m.Length >= 3) SwitchMonitorFor(link.PeerName, m);
             else _injector.Handle(m);
         });
-        await link.Completion;
+
+        SecureLink? replacement = null;
+        using (var stop = CancellationTokenSource.CreateLinkedTokenSource(ct))
+        {
+            var probe = ReplaceIfDeadAsync(link, fresh => replacement = fresh, stop.Token);
+            await link.Completion;
+            stop.Cancel();
+            try { await probe; } catch (OperationCanceledException) { }
+        }
+
         _link = null;
         _injector.ReleaseAll();
         if (!ct.IsCancellationRequested)
         {
             Log.Info($"Disconnected from {link.PeerName} after {link.Uptime}: {link.CloseReason}");
-            Status?.Invoke($"Lost connection to {link.PeerName}. Reconnecting…");
+            if (replacement == null) Status?.Invoke($"Lost connection to {link.PeerName}. Reconnecting…");
         }
-        return Outcome.Connected;
+        return replacement;
+    }
+
+    /// <summary>
+    /// A stuck link may be briefly delayed, or dead because the network changed under it
+    /// (a VPN turning on or off, a different Wi-Fi). Waiting out the long timeout would
+    /// look like a hang, so after 3 s stuck, try a fresh connection alongside it: if that
+    /// works, the network is fine and the old link is dead, so switch over at once; if
+    /// not, the network really is down, so keep waiting.
+    /// </summary>
+    private async Task ReplaceIfDeadAsync(SecureLink link, Action<SecureLink> replaced, CancellationToken ct)
+    {
+        long stuckSince = 0;
+        while (!ct.IsCancellationRequested && !link.Completion.IsCompleted)
+        {
+            await Task.Delay(1000, ct);
+            if (!link.IsStalled) { stuckSince = 0; continue; }
+            long now = Environment.TickCount64;
+            if (stuckSince == 0) stuckSince = now;
+            if (now - stuckSince < 3000) continue;
+
+            var fresh = await ConnectAnyAsync(quiet: true, ct);
+            if (fresh == null) continue; // the network really is down; keep waiting
+            if (link.Completion.IsCompleted || !link.IsStalled)
+            {
+                // The old link recovered (or ended) meanwhile.
+                if (!link.Completion.IsCompleted) { fresh.Close("not needed: the old connection recovered"); continue; }
+                replaced(fresh);
+                return;
+            }
+            Log.Info($"The connection to {link.PeerName} was stuck but a new one works (the network changed: VPN or Wi-Fi?); switching to it");
+            replaced(fresh);
+            link.Close("the network changed; switched to a new connection");
+            return;
+        }
     }
 
     private async Task<List<(IPEndPoint, string)>> FindTargetsAsync(CancellationToken ct)

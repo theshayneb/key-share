@@ -106,6 +106,8 @@ internal sealed class SecureLink : IDisposable
         _ = Task.Delay(300).ContinueWith(_ => Dispose(), TaskScheduler.Default); // let the Bye go out
     }
     public string PeerAddress { get; }
+    /// <summary>The other PC's address and port, as connected to.</summary>
+    public System.Net.IPEndPoint? RemoteEndPoint { get; }
     public Task Completion { get; private set; } = Task.CompletedTask;
 
     private SecureLink(TcpClient tcp, byte[] sendKey, byte[] recvKey)
@@ -115,6 +117,7 @@ internal sealed class SecureLink : IDisposable
         _enc = new AesGcm(sendKey, TagSize);
         _dec = new AesGcm(recvKey, TagSize);
         PeerAddress = tcp.Client.RemoteEndPoint?.ToString() ?? "?";
+        RemoteEndPoint = tcp.Client.RemoteEndPoint as System.Net.IPEndPoint;
     }
 
     public static async Task<SecureLink> EstablishAsync(TcpClient tcp, string code, bool isHost, CancellationToken ct)
