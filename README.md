@@ -75,6 +75,16 @@ Then:
   reappear. The setting ends where it started. Turn this off with **Bring back
   missing taskbar icons…**, or run it by hand from the tray menu with **Refresh
   taskbar icons**.
+- **Monitor input switching:** KeyShare can switch a monitor's input over the
+  video cable (DDC/CI, which most monitors support; it may need turning on in
+  the monitor's own menu). Open **Monitors…** to pick the monitor, the input for
+  this PC and for each joined PC, and an optional **input key**. When the mouse
+  moves to a PC with an input set, the monitor switches to it, and back when
+  the mouse comes home. If the sharing PC can't reach the monitor while it
+  shows another PC, it asks the joined PCs to switch it over their own cable,
+  so keep KeyShare running on those too. The tray menu's **Monitor input**
+  switches by hand. Picture-in-picture isn't controllable yet; **Details** in
+  the Monitors window shows what the monitor reports about itself.
 - **Clipboard:** copy on either PC and paste on the other. Text, formatted text
   (RTF, for Word and Outlook) and images are shared, up to 32 MB. Files are not.
   Turn it off with **Share clipboard**. Passwords copied from password managers

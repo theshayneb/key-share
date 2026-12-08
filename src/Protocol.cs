@@ -29,6 +29,7 @@ internal enum Msg : byte
     Clip = 9,     // either way: one chunk of clipboard contents (see ClipboardSync)
     Activity = 10, // either way: "someone is using me", so the other PC doesn't time out
     Onward = 13,  // client -> host: the pointer went off the far edge (away from the host), float position along it
+    MonitorInput = 14, // host -> client: uint16 input code, then UTF-8 monitor name: "switch that monitor's input, if you can see it"
     Bye = 12,     // either way, just before closing on purpose: UTF-8 reason (for the other PC's log)
     Hello = 0x10, // handshake: UTF-8 machine name, then NUL and the KeyShare version (1.1.2+)
 }
@@ -117,6 +118,16 @@ internal static class Protocol
         if (m.Length < 1 || m[0] != (byte)Msg.Hello) throw new InvalidDataException("Bad hello");
         var parts = Encoding.UTF8.GetString(m, 1, m.Length - 1).Split('\0', 2);
         return (parts[0], parts.Length > 1 ? parts[1] : "");
+    }
+
+    public static byte[] MonitorInput(string monitor, int input)
+    {
+        var n = Encoding.UTF8.GetBytes(monitor);
+        var b = new byte[3 + n.Length];
+        b[0] = (byte)Msg.MonitorInput;
+        BinaryPrimitives.WriteUInt16LittleEndian(b.AsSpan(1), (ushort)input);
+        n.CopyTo(b, 3);
+        return b;
     }
 
     public static byte[] Bye(string reason)

@@ -145,6 +145,7 @@ internal sealed class ClientService : IDisposable
         {
             if (m[0] == (byte)Msg.Clip) ClipboardChunk?.Invoke(m);
             else if (m[0] == (byte)Msg.Activity) Power.OtherPcActive();
+            else if (m[0] == (byte)Msg.MonitorInput && m.Length >= 3) SwitchMonitorFor(link.PeerName, m);
             else _injector.Handle(m);
         });
         await link.Completion;
@@ -199,6 +200,22 @@ internal sealed class ClientService : IDisposable
             tcp.Dispose();
             throw;
         }
+    }
+
+    /// <summary>The sharing PC can't see the monitor (it's showing this PC), so it asks this PC to switch it.</summary>
+    private static void SwitchMonitorFor(string asker, byte[] m)
+    {
+        int input = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(m.AsSpan(1));
+        string name = System.Text.Encoding.UTF8.GetString(m, 3, m.Length - 3);
+        _ = Monitors.Run(() =>
+        {
+            var monitor = Monitors.Find(name);
+            bool ok = monitor != null && Monitors.SetInput(monitor, input);
+            Log.Info(monitor == null
+                ? $"{asker} asked to switch {name} to {Monitors.InputName(input)}, but this PC doesn't see that monitor"
+                : $"{asker} asked to switch {name} to {Monitors.InputName(input)}: {(ok ? "done" : "the monitor didn't respond")}");
+            return ok;
+        });
     }
 
     private string? _lastLogged;

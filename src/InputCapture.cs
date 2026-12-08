@@ -41,6 +41,11 @@ internal sealed class InputCapture : IDisposable
 
     private volatile SwitchKey _switchKey = SwitchKey.Default;
     public SwitchKey SwitchKey { get => _switchKey; set => _switchKey = value; }
+    private volatile SwitchKey? _monitorKey;
+    /// <summary>The key that switches the monitor's input (null = none). Swallowed like the switch key.</summary>
+    public SwitchKey? MonitorKey { get => _monitorKey; set => _monitorKey = value; }
+    /// <summary>The monitor key was pressed. Raised on the hook thread; keep it quick.</summary>
+    public event Action? MonitorKeyPressed;
     /// <summary>Installing the hooks failed after a wake or unlock.</summary>
     public event Action<Exception>? HooksFailed;
     /// <summary>The cursor came back to this PC by the switch key (so it may be hard to spot).</summary>
@@ -299,7 +304,13 @@ internal sealed class InputCapture : IDisposable
 
     private bool Button(int index, bool down)
     {
-        if (down && SwitchKey.IsMouse && index == SwitchKey.Button && _buttonOwner[index] == None && ModsMatch())
+        if (down && _monitorKey is { IsMouse: true } mk && index == mk.Button && _buttonOwner[index] == None && ModsMatch(mk))
+        {
+            _buttonOwner[index] = Swallow;
+            MonitorKeyPressed?.Invoke();
+            return true;
+        }
+        if (down && SwitchKey.IsMouse && index == SwitchKey.Button && _buttonOwner[index] == None && ModsMatch(SwitchKey))
         {
             _buttonOwner[index] = Swallow; // and its release goes nowhere too
             Log.Info($"Switch key ({SwitchKey}) pressed");
@@ -341,7 +352,14 @@ internal sealed class InputCapture : IDisposable
         int vk = (int)(k.vkCode & 0xFF);
         bool up = (k.flags & LLKHF_UP) != 0;
 
-        if (!up && !SwitchKey.IsMouse && vk == SwitchKey.Vk && _keyOwner[vk] == None && ModsMatch())
+        if (!up && _monitorKey is { IsMouse: false } mkey && vk == mkey.Vk && _keyOwner[vk] == None && ModsMatch(mkey))
+        {
+            _keyOwner[vk] = Swallow;
+            _keyDown[vk] = true;
+            MonitorKeyPressed?.Invoke();
+            return true;
+        }
+        if (!up && !SwitchKey.IsMouse && vk == SwitchKey.Vk && _keyOwner[vk] == None && ModsMatch(SwitchKey))
         {
             // The switch key. The key itself goes nowhere, and neither does its release.
             _keyOwner[vk] = Swallow;
@@ -364,13 +382,13 @@ internal sealed class InputCapture : IDisposable
     }
 
     /// <summary>Exactly the switch key's modifiers are held (no more, no fewer).</summary>
-    private bool ModsMatch()
+    private bool ModsMatch(SwitchKey key)
     {
         int held = (_keyDown[VK_LCONTROL] || _keyDown[VK_RCONTROL] ? SwitchKey.Ctrl : 0) |
                    (_keyDown[VK_LMENU] || _keyDown[VK_RMENU] ? SwitchKey.Alt : 0) |
                    (_keyDown[VK_LSHIFT] || _keyDown[VK_RSHIFT] ? SwitchKey.Shift : 0) |
                    (_keyDown[VK_LWIN] || _keyDown[VK_RWIN] ? SwitchKey.Win : 0);
-        return held == SwitchKey.Mods;
+        return held == key.Mods;
     }
 
     private void Uninstall()

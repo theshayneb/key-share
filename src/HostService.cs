@@ -22,7 +22,25 @@ internal sealed class HostService : IDisposable
     private readonly object _gate = new();
     private readonly Dictionary<string, SecureLink> _links = new(StringComparer.OrdinalIgnoreCase);
     private TcpListener? _listener;
-    private volatile SecureLink? _active;
+    private volatile SecureLink? _activeLink;
+
+    /// <summary>The PC that has control, or null for this one. Setting it raises <see cref="ActiveChanged"/>.</summary>
+    private SecureLink? _active
+    {
+        get => _activeLink;
+        set
+        {
+            var old = Interlocked.Exchange(ref _activeLink, value);
+            if (old != value)
+            {
+                try { ActiveChanged?.Invoke(old?.PeerName, value?.PeerName); }
+                catch (Exception ex) { Log.Error("Active PC changed", ex); }
+            }
+        }
+    }
+
+    /// <summary>Control moved: from PC (null = this one), to PC (null = this one). Raised on hook or network threads; keep it quick.</summary>
+    public event Action<string?, string?>? ActiveChanged;
 
     public event Action<string>? Status;
     public event Action<string, string>? Connected;   // peer name, its KeyShare version ("" if too old to say)

@@ -95,6 +95,11 @@ internal sealed class MainForm : Form
             try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Path.Combine(Log.Dir, "log.txt")) { UseShellExecute = true }); }
             catch (Exception ex) { Log.Error("Opening log", ex); }
         });
+        var monitorMenu = new ToolStripMenuItem("Monitor input");
+        monitorMenu.DropDownItems.Add("(looking for monitors…)").Enabled = false;
+        monitorMenu.DropDownOpening += (_, _) => FillMonitorMenu(monitorMenu);
+        menu.Items.Add(monitorMenu);
+        menu.Items.Add("Monitors…", null, async (_, _) => await ShowMonitorDialogAsync());
         _menuUpdate = menu.Items.Add("Check for updates", null, async (_, _) => await UpdateFromMenuAsync());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Exit", null, (_, _) => Close());
@@ -152,6 +157,7 @@ internal sealed class MainForm : Form
         {
             _displayTimer.Stop();
             if (_settings.FixTaskbarOnDisplayChange) _ = TaskbarFixer.RefreshAsync("monitors changed");
+            _ = RefreshMonitorsAsync();
         };
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
 
@@ -220,6 +226,13 @@ internal sealed class MainForm : Form
         root.Controls.Add(_cbClipboard);
         root.Controls.Add(_cbAwake);
         root.Controls.Add(_cbTaskbar);
+        var monitorsButton = new Button { Text = "Monitors…", AutoSize = true, Margin = new Padding(3, 6, 3, 3) };
+        monitorsButton.Click += async (_, _) => await ShowMonitorDialogAsync();
+        root.Controls.Add(Row(monitorsButton, new Label
+        {
+            Text = "Switch a monitor's input when the mouse moves to another PC", AutoSize = true,
+            ForeColor = SystemColors.GrayText, Margin = new Padding(3, 12, 3, 3),
+        }));
         root.Controls.Add(_cbStartup);
         root.Controls.Add(_lblTip);
         Controls.Add(root);
@@ -307,7 +320,9 @@ internal sealed class MainForm : Form
         try
         {
             var host = new HostService(_settings.HostCode, PlaceOf);
-            var capture = new InputCapture(host) { SwitchKey = _settings.SwitchKey };
+            var capture = new InputCapture(host) { SwitchKey = _settings.SwitchKey, MonitorKey = _settings.MonitorKey };
+            capture.MonitorKeyPressed += () => OnUi(() => _ = StepMonitorInputAsync());
+            host.ActiveChanged += OnActiveChanged;
             capture.ReturnedByKey += () => OnUi(CursorLocator.ShowAtCursor);
             capture.HooksFailed += _ => OnUi(() => SetStatus("Lost the keyboard and mouse hooks. Click Stop sharing, then Start sharing."));
             // Events from a host that has since been stopped are ignored (no more notes after Stop sharing).
@@ -348,6 +363,7 @@ internal sealed class MainForm : Form
             RegisterSwitchHotKey();
             _host = host;
             _capture = capture;
+            UpdateMonitorHotKey();
             _settings.Running = true;
             _settings.Save();
         }
@@ -406,6 +422,7 @@ internal sealed class MainForm : Form
         _client = null;
         _settings.Running = false;
         _settings.Save();
+        UpdateMonitorHotKey();
         SetStatus("Not running.");
         UpdateUi();
     }
@@ -570,6 +587,159 @@ internal sealed class MainForm : Form
         _hotKeyRegistered = false;
     }
 
+    // ---- Monitor input (DDC/CI) ----------------------------------------------------
+
+    private const int MonitorHotKeyId = 2;
+    private bool _monitorHotKeyRegistered;
+    private List<MonitorChoice> _monitorCache = [];
+
+    /// <summary>
+    /// The input key. While sharing, the keyboard hook catches it (so it works even
+    /// while controlling another PC); otherwise Windows' hotkey system does.
+    /// </summary>
+    private void UpdateMonitorHotKey()
+    {
+        if (_monitorHotKeyRegistered) Native.UnregisterHotKey(Handle, MonitorHotKeyId);
+        _monitorHotKeyRegistered = false;
+        if (_capture != null) { _capture.MonitorKey = _settings.MonitorKey; return; }
+        if (_settings.MonitorKey is not { IsMouse: false } key) return;
+        _monitorHotKeyRegistered = Native.RegisterHotKey(Handle, MonitorHotKeyId, key.HotKeyModifiers, (uint)key.Vk);
+        if (!_monitorHotKeyRegistered) Log.Info($"Input key {key} unavailable (another app uses it)");
+    }
+
+    /// <summary>Re-reads the monitors and what they support (slow: about a second per monitor).</summary>
+    private async Task RefreshMonitorsAsync()
+    {
+        try
+        {
+            _monitorCache = await Monitors.Run(() => Monitors.List().Select(m =>
+            {
+                string? caps = Monitors.Capabilities(m);
+                return new MonitorChoice(m.Name, m.Primary, Monitors.Inputs(caps), caps);
+            }).ToList());
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Reading monitors", ex);
+        }
+    }
+
+    private void FillMonitorMenu(ToolStripMenuItem menu)
+    {
+        menu.DropDownItems.Clear();
+        if (_monitorCache.Count == 0)
+        {
+            menu.DropDownItems.Add("(no monitors found yet; try again in a moment)").Enabled = false;
+            _ = RefreshMonitorsAsync();
+            return;
+        }
+        foreach (var monitor in _monitorCache)
+        {
+            var sub = new ToolStripMenuItem(monitor.ToString());
+            foreach (int code in monitor.Inputs)
+            {
+                int input = code;
+                sub.DropDownItems.Add(Monitors.InputName(input), null, (_, _) => _ = SwitchMonitorAsync(monitor.Name, input, "from the tray menu"));
+            }
+            menu.DropDownItems.Add(sub);
+        }
+    }
+
+    private async Task ShowMonitorDialogAsync()
+    {
+        UseWaitCursor = true;
+        await RefreshMonitorsAsync();
+        UseWaitCursor = false;
+        List<string> pcs;
+        lock (_placesGate) pcs = _settings.Places.Keys.ToList();
+        using var dlg = new MonitorDialog(_monitorCache, _settings.MonitorName, _settings.MonitorHomeInput,
+            pcs, _settings.MonitorPcInputs, _settings.MonitorKey);
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        _settings.MonitorName = dlg.MonitorName;
+        _settings.MonitorHomeInput = dlg.HomeInput;
+        // Replaced whole, never changed in place: other threads read it without a lock.
+        _settings.MonitorPcInputs = new Dictionary<string, int>(dlg.PcInputs.Where(p => p.Value != 0), StringComparer.OrdinalIgnoreCase);
+        _settings.MonitorKey = dlg.MonitorKey;
+        _settings.Save();
+        UpdateMonitorHotKey();
+        Log.Info($"Monitor settings: {_settings.MonitorName}, this PC {Monitors.InputName(_settings.MonitorHomeInput)}, " +
+                 string.Join(", ", _settings.MonitorPcInputs.Select(p => $"{p.Key} {Monitors.InputName(p.Value)}")));
+    }
+
+    /// <summary>Control moved between PCs (hook or network thread): switch the monitor if a rule says so.</summary>
+    private void OnActiveChanged(string? from, string? to)
+    {
+        var rules = _settings.MonitorPcInputs;
+        int input;
+        if (to != null && rules.TryGetValue(to, out int forPc) && forPc != 0) input = forPc;
+        else if (to == null && from != null && rules.ContainsKey(from) && _settings.MonitorHomeInput != 0) input = _settings.MonitorHomeInput;
+        else return;
+        _ = SwitchMonitorAsync(_settings.MonitorName, input, $"control moved to {to ?? "this PC"}");
+    }
+
+    /// <summary>
+    /// The input key: steps the monitor to the next input, among the ones the rules use
+    /// (or all it has, if the rules name fewer than two).
+    /// </summary>
+    private async Task StepMonitorInputAsync()
+    {
+        string name = await PinMonitorNameAsync(_settings.MonitorName);
+        var cycle = new[] { _settings.MonitorHomeInput }.Concat(_settings.MonitorPcInputs.Values).Where(c => c != 0).Distinct().ToList();
+        if (cycle.Count < 2)
+            cycle = _monitorCache.FirstOrDefault(m => string.Equals(m.Name, name, StringComparison.OrdinalIgnoreCase))?.Inputs ?? Monitors.Inputs(null);
+        int? current = await Monitors.Run(() => Monitors.Find(name) is { } m ? Monitors.Get(m, Monitors.InputSource) : null);
+        int i = current is int c ? cycle.IndexOf(c & 0xFF) : -1;
+        await SwitchMonitorAsync(name, cycle[(i + 1) % cycle.Count], "input key");
+    }
+
+    /// <summary>"" means this PC's main display: work out its name, and remember it so later switches find it.</summary>
+    private async Task<string> PinMonitorNameAsync(string name)
+    {
+        if (name.Length > 0) return name;
+        string? primary = await Monitors.Run(() => Monitors.List().FirstOrDefault(m => m.Primary)?.Name);
+        if (primary == null) return "";
+        OnUi(() =>
+        {
+            if (_settings.MonitorName.Length > 0) return;
+            _settings.MonitorName = primary;
+            _settings.Save();
+            Log.Info($"Monitor for input switching: {primary}");
+        });
+        return primary;
+    }
+
+    /// <summary>
+    /// Switches a monitor's input from this PC. If this PC can't reach the monitor (once it
+    /// shows another PC, Windows may drop it), asks the joined PCs to do it over their cable.
+    /// </summary>
+    private async Task SwitchMonitorAsync(string name, int input, string why)
+    {
+        try
+        {
+            name = await PinMonitorNameAsync(name);
+            if (name.Length == 0) { Log.Info("No monitor to switch"); return; }
+            bool done = await Monitors.Run(() => Monitors.Find(name) is { } m && Monitors.SetInput(m, input));
+            if (done)
+            {
+                Log.Info($"Switched {name} to {Monitors.InputName(input)} ({why})");
+                return;
+            }
+            if (_host is { IsConnected: true } host)
+            {
+                host.SendAll(Protocol.MonitorInput(name, input));
+                Log.Info($"Can't reach {name} from here; asked the other PCs to switch it to {Monitors.InputName(input)} ({why})");
+            }
+            else
+            {
+                Log.Info($"Couldn't switch {name} to {Monitors.InputName(input)} ({why}): it didn't respond");
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Switching monitor input", ex);
+        }
+    }
+
     // Arrives on SystemEvents' own thread; restarts the settle timer on the window thread.
     private void OnDisplaySettingsChanged(object? sender, EventArgs e) => OnUi(() =>
     {
@@ -615,6 +785,8 @@ internal sealed class MainForm : Form
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
+        BeginInvoke((Action)UpdateMonitorHotKey);
+        _ = Task.Delay(5000).ContinueWith(_ => RefreshMonitorsAsync(), TaskScheduler.Default); // ready for the tray menu
         Native.AddClipboardFormatListener(Handle);
     }
 
@@ -626,6 +798,11 @@ internal sealed class MainForm : Form
 
     protected override void WndProc(ref Message m)
     {
+        if (m.Msg == Native.WM_HOTKEY && (int)m.WParam == MonitorHotKeyId)
+        {
+            _ = StepMonitorInputAsync();
+            return;
+        }
         if (m.Msg == Native.WM_HOTKEY && (int)m.WParam == HotKeyId)
         {
             // Only reaches us if the keyboard hook missed the key (it swallows it otherwise),

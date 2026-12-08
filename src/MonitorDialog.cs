@@ -1,0 +1,162 @@
+namespace KeyShare;
+
+/// <summary>A monitor as the Monitors window shows it: name, the inputs it lists, and its raw capabilities.</summary>
+internal sealed record MonitorChoice(string Name, bool Primary, List<int> Inputs, string? Capabilities)
+{
+    public override string ToString() => Primary ? $"{Name} (main display)" : Name;
+}
+
+/// <summary>
+/// Settings for switching a monitor's input: which monitor, the input for this PC and
+/// for each joined PC, and a key that steps through the inputs.
+/// </summary>
+internal sealed class MonitorDialog : Form
+{
+    private readonly List<MonitorChoice> _monitors;
+    private readonly ComboBox _cbMonitor = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 280 };
+    private readonly ComboBox _cbHome = InputBox();
+    private readonly Dictionary<string, ComboBox> _cbPcs = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Label _lblKey = new() { AutoSize = true, Margin = new Padding(3, 7, 8, 3) };
+    private SwitchKey? _key;
+
+    public string MonitorName => (_cbMonitor.SelectedItem as MonitorChoice)?.Name ?? "";
+    public int HomeInput => Code(_cbHome);
+    public Dictionary<string, int> PcInputs => _cbPcs.ToDictionary(p => p.Key, p => Code(p.Value), StringComparer.OrdinalIgnoreCase);
+    public SwitchKey? MonitorKey => _key;
+
+    /// <param name="pcs">Joined PCs to set an input for (empty on a PC that joins another).</param>
+    public MonitorDialog(List<MonitorChoice> monitors, string monitorName, int homeInput,
+        IEnumerable<string> pcs, IReadOnlyDictionary<string, int> pcInputs, SwitchKey? key)
+    {
+        _monitors = monitors;
+        _key = key;
+        Text = "Monitors";
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MaximizeBox = MinimizeBox = false;
+        ShowInTaskbar = false;
+        StartPosition = FormStartPosition.CenterParent;
+        AutoScaleMode = AutoScaleMode.Dpi;
+        AutoSize = true;
+        AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        Padding = new Padding(12);
+        Font = new Font("Segoe UI", 9.75f);
+
+        var grid = new TableLayoutPanel { ColumnCount = 2, AutoSize = true, Dock = DockStyle.Fill };
+        void AddRow(string caption, Control control)
+        {
+            grid.Controls.Add(new Label { Text = caption, AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(3, 7, 12, 3) });
+            grid.Controls.Add(control);
+        }
+
+        if (monitors.Count == 0)
+        {
+            grid.Controls.Add(new Label
+            {
+                Text = "No monitors found that can be controlled from this PC.",
+                AutoSize = true, Margin = new Padding(3, 3, 3, 12),
+            });
+            grid.SetColumnSpan(grid.Controls[^1], 2);
+        }
+
+        _cbMonitor.Items.AddRange(monitors.ToArray());
+        AddRow("Monitor", _cbMonitor);
+        AddRow("When control is on this PC, switch to", _cbHome);
+        foreach (var pc in pcs.Concat(pcInputs.Keys).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(n => n))
+        {
+            var cb = InputBox();
+            _cbPcs[pc] = cb;
+            AddRow($"When control is on {pc}, switch to", cb);
+        }
+
+        var change = new Button { Text = "Change…", AutoSize = true };
+        var clear = new Button { Text = "None", AutoSize = true };
+        change.Click += (_, _) =>
+        {
+            using var dlg = new SwitchKeyDialog("Choose input key", "switch the monitor's input with");
+            if (dlg.ShowDialog(this) == DialogResult.OK && dlg.Result != null) { _key = dlg.Result; ShowKey(); }
+        };
+        clear.Click += (_, _) => { _key = null; ShowKey(); };
+        AddRow("Input key", Row(_lblKey, change, clear));
+        ShowKey();
+
+        var details = new Button { Text = "Details…", AutoSize = true };
+        details.Click += (_, _) => ShowDetails();
+        var ok = new Button { Text = "OK", AutoSize = true, DialogResult = DialogResult.OK, MinimumSize = new Size(80, 0) };
+        var cancel = new Button { Text = "Cancel", AutoSize = true, DialogResult = DialogResult.Cancel, MinimumSize = new Size(80, 0) };
+        AcceptButton = ok;
+        CancelButton = cancel;
+
+        var note = new Label
+        {
+            AutoSize = true, MaximumSize = new Size(520, 0), ForeColor = SystemColors.GrayText, Margin = new Padding(3, 12, 3, 6),
+            Text = "Switching happens when the mouse moves to a PC (edge or switch key). The input key, and the tray menu's " +
+                   "Monitor input, switch by hand. Picture-in-picture isn't controllable yet: Details shows what this monitor " +
+                   "says it supports, which helps work out how.",
+        };
+        grid.Controls.Add(note);
+        grid.SetColumnSpan(note, 2);
+        var buttons = Row(details, ok, cancel);
+        grid.Controls.Add(buttons);
+        grid.SetColumnSpan(buttons, 2);
+        Controls.Add(grid);
+
+        _cbMonitor.SelectedIndexChanged += (_, _) => FillInputs();
+        var selected = monitors.FirstOrDefault(m => string.Equals(m.Name, monitorName, StringComparison.OrdinalIgnoreCase))
+                       ?? monitors.FirstOrDefault(m => m.Primary) ?? monitors.FirstOrDefault();
+        if (selected != null) _cbMonitor.SelectedItem = selected;
+        FillInputs(homeInput, pcInputs);
+    }
+
+    private sealed record InputItem(int Code, string Name)
+    {
+        public override string ToString() => Name;
+    }
+
+    private static ComboBox InputBox() => new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 180 };
+
+    private static int Code(ComboBox cb) => (cb.SelectedItem as InputItem)?.Code ?? 0;
+
+    /// <summary>Fills the input lists from the selected monitor, keeping (or setting) what's chosen.</summary>
+    private void FillInputs(int? home = null, IReadOnlyDictionary<string, int>? pcs = null)
+    {
+        var inputs = (_cbMonitor.SelectedItem as MonitorChoice)?.Inputs ?? Monitors.Inputs(null);
+        void Fill(ComboBox cb, int code)
+        {
+            cb.Items.Clear();
+            cb.Items.Add(new InputItem(0, "(don't switch)"));
+            foreach (int c in inputs) cb.Items.Add(new InputItem(c, Monitors.InputName(c)));
+            if (code != 0 && !inputs.Contains(code)) cb.Items.Add(new InputItem(code, Monitors.InputName(code)));
+            cb.SelectedItem = cb.Items.Cast<InputItem>().First(i => i.Code == code);
+        }
+        Fill(_cbHome, home ?? Code(_cbHome));
+        foreach (var (pc, cb) in _cbPcs)
+            Fill(cb, pcs != null ? (pcs.TryGetValue(pc, out int c) ? c : 0) : Code(cb));
+    }
+
+    private void ShowKey() => _lblKey.Text = _key?.ToString() ?? "(none)";
+
+    /// <summary>Everything the monitor reports about itself, to copy and send for working out picture-in-picture.</summary>
+    private void ShowDetails()
+    {
+        var text = string.Join("\r\n\r\n", _monitors.Select(m =>
+            $"{m.Name}{(m.Primary ? " (main display)" : "")}\r\nInputs: {string.Join(", ", m.Inputs.Select(c => $"{Monitors.InputName(c)} ({c:X2})"))}\r\n" +
+            $"Capabilities: {m.Capabilities ?? "(the monitor didn't say; is DDC/CI turned on in its menu?)"}"));
+        using var f = new Form
+        {
+            Text = "Monitor details", Width = 760, Height = 420, StartPosition = FormStartPosition.CenterParent, ShowInTaskbar = false,
+        };
+        var box = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Both, Dock = DockStyle.Fill, Text = text, Font = new Font("Consolas", 9f), WordWrap = true };
+        var copy = new Button { Text = "Copy", Dock = DockStyle.Bottom, Height = 32 };
+        copy.Click += (_, _) => { try { Clipboard.SetText(text); } catch { } };
+        f.Controls.Add(box);
+        f.Controls.Add(copy);
+        f.ShowDialog(this);
+    }
+
+    private static FlowLayoutPanel Row(params Control[] controls)
+    {
+        var p = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0) };
+        foreach (var c in controls) { c.Anchor = AnchorStyles.Left; p.Controls.Add(c); }
+        return p;
+    }
+}

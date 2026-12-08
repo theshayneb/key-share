@@ -90,9 +90,12 @@ internal sealed class SwitchKeyDialog : Form
 
     public SwitchKey? Result { get; private set; }
 
-    public SwitchKeyDialog()
+    /// <param name="title">The window title.</param>
+    /// <param name="purpose">What the key does, as in "Press the key you want to {purpose}."</param>
+    public SwitchKeyDialog(string title = "Choose switch key", string purpose = "switch PCs with")
     {
-        Text = "Choose switch key";
+        Text = title;
+        _prompt.Text = _prompt.Text.Replace("to switch PCs with.", $"to {purpose}.");
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = MinimizeBox = false;
         ShowInTaskbar = false;

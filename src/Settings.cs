@@ -17,6 +17,25 @@ internal sealed class Settings
     public bool FixTaskbarOnDisplayChange { get; set; } = true;
     /// <summary>Where each joined PC sits, by PC name: "Left:1" is next to this screen on the left, "Left:2" beyond that.</summary>
     public Dictionary<string, string> Places { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    // ---- Monitor input switching (DDC/CI) ----
+    /// <summary>The monitor that switches inputs, by its own name; "" = this PC's main display, pinned on first use.</summary>
+    public string MonitorName { get; set; } = "";
+    /// <summary>Input code to switch that monitor to when control comes back to this PC (0 = leave it).</summary>
+    public int MonitorHomeInput { get; set; } = 0x0F; // DisplayPort 1
+    /// <summary>Input code per joined PC, for when control moves to it (missing or 0 = leave the monitor alone).</summary>
+    public Dictionary<string, int> MonitorPcInputs { get; set; } = new(StringComparer.OrdinalIgnoreCase) { ["CSF-L-032"] = 0x11 }; // HDMI 1
+    public int MonitorKeyMods { get; set; }
+    public int MonitorKeyVk { get; set; }
+    public int MonitorKeyButton { get; set; }
+
+    /// <summary>The key that steps the monitor through its inputs, or null if none is set.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public SwitchKey? MonitorKey
+    {
+        get { var k = new SwitchKey(MonitorKeyMods, MonitorKeyVk, MonitorKeyButton); return k.IsValid ? k : null; }
+        set { MonitorKeyMods = value?.Mods ?? 0; MonitorKeyVk = value?.Vk ?? 0; MonitorKeyButton = value?.Button ?? 0; }
+    }
     public int SwitchMods { get; set; } = SwitchKey.Default.Mods;
     public int SwitchVk { get; set; } = SwitchKey.Default.Vk;
     public int SwitchButton { get; set; } = SwitchKey.Default.Button;
