@@ -120,6 +120,7 @@ internal sealed class SecureLink : IDisposable
     public static async Task<SecureLink> EstablishAsync(TcpClient tcp, string code, bool isHost, CancellationToken ct)
     {
         tcp.NoDelay = true;
+        KeepTrying(tcp.Client);
         var stream = tcp.GetStream();
 
         using var ecdh = ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256);
@@ -155,6 +156,26 @@ internal sealed class SecureLink : IDisposable
         {
             link.Dispose();
             throw;
+        }
+    }
+
+    /// <summary>
+    /// By default Windows gives up on a connection after about 20 seconds without an
+    /// answer ("TCP timeout"), even when the network comes back a moment later, as Wi-Fi
+    /// and VPNs often do. Let it keep retrying for a minute instead, longer than the
+    /// 45-second silence after which KeyShare itself gives up, so short outages are
+    /// ridden out and the connection just carries on.
+    /// </summary>
+    private static void KeepTrying(Socket socket)
+    {
+        try
+        {
+            const SocketOptionName TCP_MAXRT = (SocketOptionName)5; // seconds
+            socket.SetSocketOption(SocketOptionLevel.Tcp, TCP_MAXRT, 60);
+        }
+        catch (Exception ex)
+        {
+            Log.Info($"Couldn't lengthen the network retry time: {ex.Message}");
         }
     }
 

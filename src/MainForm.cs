@@ -91,8 +91,7 @@ internal sealed class MainForm : Form
         menu.Items.Add("Refresh taskbar icons", null, (_, _) => _ = TaskbarFixer.RefreshAsync("from the tray menu"));
         menu.Items.Add("Open log", null, (_, _) =>
         {
-            Log.Flush();
-            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Path.Combine(Log.Dir, "log.txt")) { UseShellExecute = true }); }
+            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Log.WriteNewestFirst()) { UseShellExecute = true }); }
             catch (Exception ex) { Log.Error("Opening log", ex); }
         });
         var monitorMenu = new ToolStripMenuItem("Monitor input");

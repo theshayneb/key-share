@@ -166,6 +166,12 @@ common causes:
   "LAN access" or split-tunnel setting, or ask IT to allow TCP port 47832 on
   the local network.
 - **"nothing heard for 45 s"**: the other PC went to sleep or lost the network.
+- **"the network stopped delivering (TCP timeout)"**: Windows gave up retrying.
+  Since 1.3.1 it keeps retrying for a minute, so this only appears after a real
+  outage of that length (Wi-Fi dropping, a VPN reconnecting).
+
+**Open log** shows the newest entries at the top (it writes
+`log (newest first).txt` next to `log.txt`, which stays oldest first).
 
 KeyShare rides out short network gaps without dropping the connection. Only
 45 seconds of silence counts as a disconnect, and when it does reconnect it

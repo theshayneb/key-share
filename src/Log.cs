@@ -57,6 +57,34 @@ internal static class Log
         }
     }
 
+    /// <summary>
+    /// Writes "log (newest first).txt": the whole log, newest entry at the top (an error's
+    /// extra lines stay with it). The log itself is still written oldest first, since adding
+    /// at the end is cheap and safe. Returns the file's path.
+    /// </summary>
+    public static string WriteNewestFirst()
+    {
+        Flush();
+        var entries = new List<List<string>>();
+        lock (FileGate)
+        {
+            foreach (var file in new[] { FilePath + ".old", FilePath })
+            {
+                if (!File.Exists(file)) continue;
+                foreach (var line in File.ReadAllLines(file))
+                {
+                    bool starts = line.Length >= 11 && char.IsDigit(line[0]) && line[4] == '-' && line[7] == '-' && line[10] == ' ';
+                    if (starts || entries.Count == 0) entries.Add([line]);
+                    else entries[^1].Add(line);
+                }
+            }
+        }
+        entries.Reverse();
+        string view = Path.Combine(Dir, "log (newest first).txt");
+        File.WriteAllLines(view, entries.SelectMany(e => e));
+        return view;
+    }
+
     /// <summary>Writes out whatever is queued (on exit, so the last lines aren't lost).</summary>
     public static void Flush()
     {
