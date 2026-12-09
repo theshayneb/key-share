@@ -85,6 +85,11 @@ Then:
   so keep KeyShare running on those too. The tray menu's **Monitor input**
   switches by hand. Picture-in-picture isn't controllable yet; **Details** in
   the Monitors window shows what the monitor reports about itself.
+- **Rotating screens:** the tray menu's **Rotate screen** turns any screen to
+  landscape, portrait, or either one flipped. In **Monitors…** you can also
+  pick a **rotate key** (none by default) that turns the screen under the mouse
+  between landscape and portrait. Set it on each PC: while you control another
+  PC, the key goes there and turns that PC's screen.
 - **Clipboard:** copy on either PC and paste on the other. Text, formatted text
   (RTF, for Word and Outlook) and images are shared, up to 32 MB. Files are not.
   Turn it off with **Share clipboard**. Passwords copied from password managers

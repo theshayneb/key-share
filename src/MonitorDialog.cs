@@ -18,18 +18,22 @@ internal sealed class MonitorDialog : Form
     private readonly Dictionary<string, ComboBox> _cbPcs = new(StringComparer.OrdinalIgnoreCase);
     private readonly Label _lblKey = new() { AutoSize = true, Margin = new Padding(3, 7, 8, 3) };
     private SwitchKey? _key;
+    private SwitchKey? _rotateKey;
+    private readonly Label _lblRotateKey = new() { AutoSize = true, Margin = new Padding(3, 7, 8, 3) };
 
     public string MonitorName => (_cbMonitor.SelectedItem as MonitorChoice)?.Name ?? "";
     public int HomeInput => Code(_cbHome);
     public Dictionary<string, int> PcInputs => _cbPcs.ToDictionary(p => p.Key, p => Code(p.Value), StringComparer.OrdinalIgnoreCase);
     public SwitchKey? MonitorKey => _key;
+    public SwitchKey? RotateKey => _rotateKey;
 
     /// <param name="pcs">Joined PCs to set an input for (empty on a PC that joins another).</param>
     public MonitorDialog(List<MonitorChoice> monitors, string monitorName, int homeInput,
-        IEnumerable<string> pcs, IReadOnlyDictionary<string, int> pcInputs, SwitchKey? key)
+        IEnumerable<string> pcs, IReadOnlyDictionary<string, int> pcInputs, SwitchKey? key, SwitchKey? rotateKey)
     {
         _monitors = monitors;
         _key = key;
+        _rotateKey = rotateKey;
         Text = "Monitors";
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = MinimizeBox = false;
@@ -79,6 +83,24 @@ internal sealed class MonitorDialog : Form
         AddRow("Input key", Row(_lblKey, change, clear));
         ShowKey();
 
+        var rotateChange = new Button { Text = "Change…", AutoSize = true };
+        var rotateClear = new Button { Text = "None", AutoSize = true };
+        rotateChange.Click += (_, _) =>
+        {
+            using var dlg = new SwitchKeyDialog("Choose rotate key", "turn the screen under the mouse between landscape and portrait with");
+            if (dlg.ShowDialog(this) != DialogResult.OK || dlg.Result == null) return;
+            if (dlg.Result.IsMouse)
+            {
+                MessageBox.Show(this, "Please pick a keyboard key (with Ctrl, Alt, Shift or Win if you like) for rotating.", "KeyShare");
+                return;
+            }
+            _rotateKey = dlg.Result;
+            ShowKey();
+        };
+        rotateClear.Click += (_, _) => { _rotateKey = null; ShowKey(); };
+        AddRow("Rotate key", Row(_lblRotateKey, rotateChange, rotateClear));
+        ShowKey();
+
         var details = new Button { Text = "Details…", AutoSize = true };
         details.Click += (_, _) => ShowDetails();
         var ok = new Button { Text = "OK", AutoSize = true, DialogResult = DialogResult.OK, MinimumSize = new Size(80, 0) };
@@ -90,7 +112,8 @@ internal sealed class MonitorDialog : Form
         {
             AutoSize = true, MaximumSize = new Size(520, 0), ForeColor = SystemColors.GrayText, Margin = new Padding(3, 12, 3, 6),
             Text = "Switching happens when the mouse moves to a PC (edge or switch key). The input key, and the tray menu's " +
-                   "Monitor input, switch by hand. Picture-in-picture isn't controllable yet: Details shows what this monitor " +
+                   "Monitor input, switch by hand. The rotate key turns the screen under the mouse between landscape " +
+                   "and portrait (the tray menu's Rotate screen has every orientation). Picture-in-picture isn't controllable yet: Details shows what this monitor " +
                    "says it supports, which helps work out how.",
         };
         grid.Controls.Add(note);
@@ -133,7 +156,11 @@ internal sealed class MonitorDialog : Form
             Fill(cb, pcs != null ? (pcs.TryGetValue(pc, out int c) ? c : 0) : Code(cb));
     }
 
-    private void ShowKey() => _lblKey.Text = _key?.ToString() ?? "(none)";
+    private void ShowKey()
+    {
+        _lblKey.Text = _key?.ToString() ?? "(none)";
+        _lblRotateKey.Text = _rotateKey?.ToString() ?? "(none)";
+    }
 
     /// <summary>Everything the monitor reports about itself, to copy and send for working out picture-in-picture.</summary>
     private void ShowDetails()

@@ -98,6 +98,10 @@ internal sealed class MainForm : Form
         monitorMenu.DropDownItems.Add("(looking for monitors…)").Enabled = false;
         monitorMenu.DropDownOpening += (_, _) => FillMonitorMenu(monitorMenu);
         menu.Items.Add(monitorMenu);
+        var rotateMenu = new ToolStripMenuItem("Rotate screen");
+        rotateMenu.DropDownItems.Add("(…)").Enabled = false;
+        rotateMenu.DropDownOpening += (_, _) => FillRotateMenu(rotateMenu);
+        menu.Items.Add(rotateMenu);
         menu.Items.Add("Monitors…", null, async (_, _) => await ShowMonitorDialogAsync());
         _menuUpdate = menu.Items.Add("Check for updates", null, async (_, _) => await UpdateFromMenuAsync());
         menu.Items.Add(new ToolStripSeparator());
@@ -600,10 +604,67 @@ internal sealed class MainForm : Form
     {
         if (_monitorHotKeyRegistered) Native.UnregisterHotKey(Handle, MonitorHotKeyId);
         _monitorHotKeyRegistered = false;
+        UpdateRotateHotKey();
         if (_capture != null) { _capture.MonitorKey = _settings.MonitorKey; return; }
         if (_settings.MonitorKey is not { IsMouse: false } key) return;
         _monitorHotKeyRegistered = Native.RegisterHotKey(Handle, MonitorHotKeyId, key.HotKeyModifiers, (uint)key.Vk);
         if (!_monitorHotKeyRegistered) Log.Info($"Input key {key} unavailable (another app uses it)");
+    }
+
+    // ---- Rotating screens -----------------------------------------------------------
+
+    private const int RotateHotKeyId = 3;
+    private bool _rotateHotKeyRegistered;
+
+    /// <summary>
+    /// The rotate key, through Windows' hotkey system on every PC. While controlling another
+    /// PC, the key goes to that PC, so it turns the screen the mouse is actually on.
+    /// </summary>
+    private void UpdateRotateHotKey()
+    {
+        if (_rotateHotKeyRegistered) Native.UnregisterHotKey(Handle, RotateHotKeyId);
+        _rotateHotKeyRegistered = false;
+        if (_settings.RotateKey is not { } key) return;
+        _rotateHotKeyRegistered = Native.RegisterHotKey(Handle, RotateHotKeyId, key.HotKeyModifiers, (uint)key.Vk);
+        if (!_rotateHotKeyRegistered) Log.Info($"Rotate key {key} unavailable (another app uses it)");
+    }
+
+    /// <summary>The rotate key: the screen under the mouse goes from landscape to portrait, or back.</summary>
+    private void RotateScreenUnderMouse()
+    {
+        string? device = DisplayRotation.DeviceUnderMouse();
+        if (device == null) return;
+        var now = DisplayRotation.Get(device) ?? Orientation.Landscape;
+        var to = now is Orientation.Landscape or Orientation.LandscapeFlipped ? Orientation.Portrait : Orientation.Landscape;
+        Rotate(device, to);
+    }
+
+    private void Rotate(string device, Orientation to)
+    {
+        string? problem = DisplayRotation.Set(device, to);
+        if (problem != null) _tray.ShowBalloonTip(5000, "KeyShare", $"Couldn't rotate the screen: {problem}", ToolTipIcon.Warning);
+    }
+
+    private void FillRotateMenu(ToolStripMenuItem menu)
+    {
+        menu.DropDownItems.Clear();
+        var screens = Monitors.List();
+        if (screens.Count == 0) { menu.DropDownItems.Add("(no screens found)").Enabled = false; return; }
+        foreach (var screen in screens)
+        {
+            var sub = new ToolStripMenuItem(screen.ToString());
+            var current = DisplayRotation.Get(screen.Device);
+            foreach (var o in Enum.GetValues<Orientation>())
+            {
+                var item = new ToolStripMenuItem(DisplayRotation.Name(o)) { Checked = current == o };
+                string device = screen.Device;
+                item.Click += (_, _) => Rotate(device, o);
+                sub.DropDownItems.Add(item);
+            }
+            // One screen: show its orientations directly, without a level in between.
+            if (screens.Count == 1) { while (sub.DropDownItems.Count > 0) menu.DropDownItems.Add(sub.DropDownItems[0]); }
+            else menu.DropDownItems.Add(sub);
+        }
     }
 
     /// <summary>Re-reads the monitors and what they support (slow: about a second per monitor).</summary>
@@ -652,13 +713,14 @@ internal sealed class MainForm : Form
         List<string> pcs;
         lock (_placesGate) pcs = _settings.Places.Keys.ToList();
         using var dlg = new MonitorDialog(_monitorCache, _settings.MonitorName, _settings.MonitorHomeInput,
-            pcs, _settings.MonitorPcInputs, _settings.MonitorKey);
+            pcs, _settings.MonitorPcInputs, _settings.MonitorKey, _settings.RotateKey);
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
         _settings.MonitorName = dlg.MonitorName;
         _settings.MonitorHomeInput = dlg.HomeInput;
         // Replaced whole, never changed in place: other threads read it without a lock.
         _settings.MonitorPcInputs = new Dictionary<string, int>(dlg.PcInputs.Where(p => p.Value != 0), StringComparer.OrdinalIgnoreCase);
         _settings.MonitorKey = dlg.MonitorKey;
+        _settings.RotateKey = dlg.RotateKey;
         _settings.Save();
         UpdateMonitorHotKey();
         Log.Info($"Monitor settings: {_settings.MonitorName}, this PC {Monitors.InputName(_settings.MonitorHomeInput)}, " +
@@ -797,6 +859,11 @@ internal sealed class MainForm : Form
 
     protected override void WndProc(ref Message m)
     {
+        if (m.Msg == Native.WM_HOTKEY && (int)m.WParam == RotateHotKeyId)
+        {
+            RotateScreenUnderMouse();
+            return;
+        }
         if (m.Msg == Native.WM_HOTKEY && (int)m.WParam == MonitorHotKeyId)
         {
             _ = StepMonitorInputAsync();

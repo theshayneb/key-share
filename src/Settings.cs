@@ -28,6 +28,16 @@ internal sealed class Settings
     public int MonitorKeyMods { get; set; }
     public int MonitorKeyVk { get; set; }
     public int MonitorKeyButton { get; set; }
+    public int RotateKeyMods { get; set; }
+    public int RotateKeyVk { get; set; }
+
+    /// <summary>The key that turns the screen under the mouse between landscape and portrait, or null if none.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public SwitchKey? RotateKey
+    {
+        get { var k = new SwitchKey(RotateKeyMods, RotateKeyVk, 0); return k.IsValid ? k : null; }
+        set { RotateKeyMods = value?.Mods ?? 0; RotateKeyVk = value?.Vk ?? 0; }
+    }
 
     /// <summary>The key that steps the monitor through its inputs, or null if none is set.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
