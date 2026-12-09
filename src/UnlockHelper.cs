@@ -298,22 +298,24 @@ internal static class InputSink
         }
     }
 
-    public static void Send(Native.INPUT input)
+    /// <returns>false if Windows refused the input (for example while a permission prompt is up).</returns>
+    public static bool Send(Native.INPUT input)
     {
         if (_locked)
         {
             var rec = input.type == Native.INPUT_KEYBOARD
                 ? UnlockPipe.Record(UnlockPipe.OpKey, input.u.ki.wVk, input.u.ki.wScan, input.u.ki.dwFlags, 0)
                 : UnlockPipe.Record(UnlockPipe.OpMouse, input.u.mi.dx, input.u.mi.dy, input.u.mi.mouseData, input.u.mi.dwFlags);
-            if (ToHelper(rec)) return;
+            if (ToHelper(rec)) return true;
         }
-        Native.Send(input);
+        return Native.SendChecked(input);
     }
 
-    public static void SetCursor(int x, int y)
+    /// <returns>false if Windows refused.</returns>
+    public static bool SetCursor(int x, int y)
     {
-        if (_locked && ToHelper(UnlockPipe.Record(UnlockPipe.OpCursor, x, y, 0, 0))) return;
-        Native.SetCursorPos(x, y);
+        if (_locked && ToHelper(UnlockPipe.Record(UnlockPipe.OpCursor, x, y, 0, 0))) return true;
+        return Native.SetCursorPos(x, y);
     }
 
     private static bool ToHelper(byte[] record)

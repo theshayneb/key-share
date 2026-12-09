@@ -49,6 +49,7 @@ internal sealed class HostService : IDisposable
     /// <summary>The active PC handed control back to this one: the side it's on, and where along the edge.</summary>
     public event Action<Side, float>? ReturnedHome;
     public event Action<byte[]>? ClipboardChunk;      // raised on a network thread
+    public event Action<string, string>? NoticeReceived; // peer name, note to show
 
     /// <param name="placeOf">Where a PC (by name) sits. Called from network threads.</param>
     public HostService(string code, Func<string, Place> placeOf)
@@ -169,6 +170,10 @@ internal sealed class HostService : IDisposable
 
             case Msg.Activity:
                 Power.OtherPcActive();
+                break;
+
+            case Msg.Notice:
+                NoticeReceived?.Invoke(from.PeerName, System.Text.Encoding.UTF8.GetString(m, 1, m.Length - 1));
                 break;
         }
     }

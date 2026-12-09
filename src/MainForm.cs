@@ -375,6 +375,15 @@ internal sealed class MainForm : Form
                 }
                 else SetStatus(ConnectedStatus(host));
             });
+            host.NoticeReceived += (name, text) => OnUi(() =>
+            {
+                if (_host != host) return;
+                Log.Info($"Note from {name}: {text}");
+                long now = Environment.TickCount64;
+                if (now - _lastNoticeAt < 30_000) return; // one note at a time, not a flood
+                _lastNoticeAt = now;
+                _tray.ShowBalloonTip(8000, $"KeyShare: {name}", text, ToolTipIcon.Warning);
+            });
             host.ReturnedHome += (side, along) => OnUi(() => { if (_host == host) _capture?.ReturnToLocal(along, tellOther: false, side); });
             host.ClipboardChunk += ReceiveClipboard;
             capture.RemoteChanged += remote => OnUi(() => SetRemote(remote));
@@ -1123,6 +1132,7 @@ internal sealed class MainForm : Form
 
     // ---- Notes in the corner -----------------------------------------------------
 
+    private long _lastNoticeAt = long.MinValue / 2;
     private readonly Dictionary<string, long> _lastSeen = new(StringComparer.OrdinalIgnoreCase);
     private long _lastBalloonAt = long.MinValue / 2;
 

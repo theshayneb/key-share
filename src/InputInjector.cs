@@ -17,6 +17,8 @@ internal sealed class InputInjector
     public Action<float>? RequestReturn { get; set; }
     /// <summary>Called when the cursor runs off the far edge, towards a PC further along the row.</summary>
     public Action<float>? RequestOnward { get; set; }
+    /// <summary>A short note for the sharing PC to show (why control came back).</summary>
+    public Action<string>? RequestNotice { get; set; }
     private long _lastOnward;
     public event Action<bool>? ActiveChanged;
     /// <summary>Control arrived by the switch key, so the cursor jumped to the middle of the screen.</summary>
@@ -158,18 +160,52 @@ internal sealed class InputInjector
     }
 
     /// <summary>
-    /// Moves the pointer to (x, y) with real mouse input, as a mouse would, not by just
-    /// placing it. Apps then see ordinary movement, which matters for dragging: on some
-    /// PCs, a pointer that is only placed while a button is held doesn't count as a drag,
-    /// and press, move, release comes out as a plain click.
+    /// Moves the pointer to (x, y). Normally with real mouse input, as a mouse would, so
+    /// apps see ordinary movement (on some PCs a pointer that's only placed while a button
+    /// is held doesn't count as a drag). But Windows drops real input aimed at windows
+    /// running as administrator, so over those it places the pointer instead, which
+    /// Windows still allows (clicks there still can't go through). If neither works, as
+    /// while a permission prompt is up, control goes back to the sharing PC.
     /// </summary>
-    private static void MoveTo(int x, int y, System.Drawing.Rectangle vs)
+    private void MoveTo(int x, int y, System.Drawing.Rectangle vs)
+    {
+        bool ok;
+        if (InputSink.SessionLocked)
+            ok = InputSink.Send(AbsoluteMove(x, y, vs)); // the lock-screen helper (SYSTEM) can do it all
+        else if (AdminWindowAt(x, y))
+            ok = InputSink.SetCursor(x, y);
+        else
+            ok = InputSink.Send(AbsoluteMove(x, y, vs)) || InputSink.SetCursor(x, y);
+
+        if (ok) { _refusedMoves = 0; return; }
+        if (++_refusedMoves < 10) return;
+        _refusedMoves = 0;
+        GiveBack($"{Environment.MachineName} isn't accepting the mouse right now (an administrator permission prompt is probably open), " +
+                 "so the mouse came back here. Use that PC's own mouse and keyboard for the prompt.");
+    }
+
+    private int _refusedMoves;
+
+    /// <summary>Hands control back to the sharing PC, with a note saying why.</summary>
+    private void GiveBack(string why)
+    {
+        Log.Info("Giving control back: " + why);
+        var vs = VirtualScreen();
+        float along = _hostSide is Side.Left or Side.Right
+            ? (_lastPos.Y - vs.Top) / (float)vs.Height
+            : (_lastPos.X - vs.Left) / (float)vs.Width;
+        SetActive(false);
+        RequestNotice?.Invoke(why);
+        RequestReturn?.Invoke(Math.Clamp(along, 0f, 1f));
+    }
+
+    private static INPUT AbsoluteMove(int x, int y, System.Drawing.Rectangle vs)
     {
         // Absolute positions are 0..65535 across all screens. Windows turns them back into
         // pixels by multiplying and dropping the fraction, so this form lands exactly on (x, y).
         int nx = (int)((long)(x - vs.Left) * 65536 / vs.Width) + 1;
         int ny = (int)((long)(y - vs.Top) * 65536 / vs.Height) + 1;
-        InputSink.Send(new INPUT
+        return new INPUT
         {
             type = INPUT_MOUSE,
             u = new InputUnion
@@ -180,8 +216,62 @@ internal sealed class InputInjector
                     dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
                 },
             },
-        });
+        };
     }
+
+    // ---- Windows running as administrator ---------------------------------------------
+
+    private static readonly bool SelfElevated = IsElevated(Environment.ProcessId) == true;
+    private IntPtr _checkedWindow;
+    private bool _checkedAdmin;
+    private long _checkedAt;
+
+    /// <summary>Is the window at (x, y) running as administrator (so Windows drops our real mouse input to it)?</summary>
+    private bool AdminWindowAt(int x, int y)
+    {
+        if (SelfElevated) return false; // running as administrator ourselves: nothing is out of reach
+        IntPtr w = GetAncestor(WindowFromPoint(new POINT(x, y)), 2 /* GA_ROOT */);
+        if (w == IntPtr.Zero) return false;
+        long now = Environment.TickCount64;
+        if (w == _checkedWindow && now - _checkedAt < 500) return _checkedAdmin;
+        GetWindowThreadProcessId(w, out uint pid);
+        _checkedWindow = w;
+        _checkedAt = now;
+        _checkedAdmin = pid != 0 && IsElevated((int)pid) != false; // can't tell: play safe
+        return _checkedAdmin;
+    }
+
+    /// <summary>true if the process runs as administrator, false if not, null if Windows won't say.</summary>
+    private static bool? IsElevated(int pid)
+    {
+        IntPtr process = OpenProcess(0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, false, (uint)pid);
+        if (process == IntPtr.Zero) return null;
+        try
+        {
+            if (!UnlockNative.OpenProcessToken(process, 0x0008 /* TOKEN_QUERY */, out var token)) return null;
+            try { return GetTokenInformation(token, 20 /* TokenElevation */, out int elevated, 4, out _) ? elevated != 0 : null; }
+            finally { UnlockNative.CloseHandle(token); }
+        }
+        finally
+        {
+            UnlockNative.CloseHandle(process);
+        }
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr WindowFromPoint(POINT p);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool GetTokenInformation(IntPtr token, int infoClass, out int info, int length, out int returned);
 
     private static Side Opposite(Side s) => s switch
     {

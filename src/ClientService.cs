@@ -156,6 +156,7 @@ internal sealed class ClientService : IDisposable
         _link = link;
         _injector.RequestReturn = along => link.Send(Protocol.Return(along));
         _injector.RequestOnward = along => link.Send(Protocol.Onward(along));
+        _injector.RequestNotice = text => link.Send(Protocol.Notice(text));
         link.Start(m =>
         {
             if (m[0] == (byte)Msg.Clip) ClipboardChunk?.Invoke(m);
