@@ -37,6 +37,9 @@ internal sealed class MainForm : Form
     private readonly Label _lblStatus = new() { AutoSize = true, MaximumSize = new Size(440, 0), Margin = new Padding(3, 10, 3, 6) };
     private readonly CheckBox _cbStartup = new() { Text = "Start with Windows", AutoSize = true };
     private readonly CheckBox _cbClipboard = new() { Text = "Share clipboard (text and images)", AutoSize = true };
+    private readonly ComboBox _cbRotateScreen = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 230 };
+    private readonly ComboBox _cbRotation = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 160 };
+    private bool _fillingRotation;
     private readonly CheckBox _cbTaskbar = new() { Text = "Bring back missing taskbar icons when monitors change (KVM switch)", AutoSize = true };
     // KVM switches make monitors disappear and reappear in several steps; act once it's quiet.
     private readonly System.Windows.Forms.Timer _displayTimer = new() { Interval = 3000 };
@@ -161,6 +164,7 @@ internal sealed class MainForm : Form
             _displayTimer.Stop();
             if (_settings.FixTaskbarOnDisplayChange) _ = TaskbarFixer.RefreshAsync("monitors changed");
             _ = RefreshMonitorsAsync();
+            FillRotateScreens();
         };
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
 
@@ -174,6 +178,17 @@ internal sealed class MainForm : Form
             _settings.Save();
         };
         RebuildPlaces();
+
+        foreach (var o in Enum.GetValues<Orientation>()) _cbRotation.Items.Add(new RotationItem(o));
+        _cbRotateScreen.DropDown += (_, _) => FillRotateScreens();
+        _cbRotateScreen.SelectedIndexChanged += (_, _) => ShowRotation();
+        _cbRotation.SelectedIndexChanged += (_, _) =>
+        {
+            if (_fillingRotation || _cbRotateScreen.SelectedItem is not MonitorInfo screen || _cbRotation.SelectedItem is not RotationItem r) return;
+            Rotate(screen.Device, r.Orientation);
+            ShowRotation(); // shows what actually happened, if Windows refused
+        };
+        FillRotateScreens();
         _btnHost.Click += (_, _) => { if (_host == null) StartHost(); else StopAll(); };
         _btnJoin.Click += (_, _) => { if (_client == null) StartClient(); else StopAll(); };
         _tbCode.KeyDown += (_, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; if (_client == null) StartClient(); } };
@@ -229,6 +244,8 @@ internal sealed class MainForm : Form
         root.Controls.Add(_cbClipboard);
         root.Controls.Add(_cbAwake);
         root.Controls.Add(_cbTaskbar);
+        root.Controls.Add(Row(new Label { Text = "Rotate", AutoSize = true, Margin = new Padding(3, 10, 6, 3) },
+            _cbRotateScreen, _cbRotation));
         var monitorsButton = new Button { Text = "Monitors…", AutoSize = true, Margin = new Padding(3, 6, 3, 3) };
         monitorsButton.Click += async (_, _) => await ShowMonitorDialogAsync();
         root.Controls.Add(Row(monitorsButton, new Label
@@ -643,6 +660,39 @@ internal sealed class MainForm : Form
     {
         string? problem = DisplayRotation.Set(device, to);
         if (problem != null) _tray.ShowBalloonTip(5000, "KeyShare", $"Couldn't rotate the screen: {problem}", ToolTipIcon.Warning);
+    }
+
+    private sealed record RotationItem(Orientation Orientation)
+    {
+        public override string ToString() => DisplayRotation.Name(Orientation);
+    }
+
+    /// <summary>Lists the screens in the Rotate drop-down, keeping the one picked.</summary>
+    private void FillRotateScreens()
+    {
+        string? picked = (_cbRotateScreen.SelectedItem as MonitorInfo)?.Device;
+        var screens = Monitors.List();
+        _cbRotateScreen.Items.Clear();
+        foreach (var screen in screens) _cbRotateScreen.Items.Add(screen);
+        var select = screens.FirstOrDefault(m => m.Device == picked) ?? screens.FirstOrDefault(m => m.Primary) ?? screens.FirstOrDefault();
+        if (select != null) _cbRotateScreen.SelectedItem = select;
+        ShowRotation();
+    }
+
+    /// <summary>Shows the picked screen's current rotation, without rotating anything.</summary>
+    private void ShowRotation()
+    {
+        _fillingRotation = true;
+        try
+        {
+            var current = _cbRotateScreen.SelectedItem is MonitorInfo screen ? DisplayRotation.Get(screen.Device) : null;
+            _cbRotation.Enabled = current != null;
+            _cbRotation.SelectedItem = current is { } o ? _cbRotation.Items.Cast<RotationItem>().First(i => i.Orientation == o) : null;
+        }
+        finally
+        {
+            _fillingRotation = false;
+        }
     }
 
     private void FillRotateMenu(ToolStripMenuItem menu)

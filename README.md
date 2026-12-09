@@ -85,8 +85,9 @@ Then:
   so keep KeyShare running on those too. The tray menu's **Monitor input**
   switches by hand. Picture-in-picture isn't controllable yet; **Details** in
   the Monitors window shows what the monitor reports about itself.
-- **Rotating screens:** the tray menu's **Rotate screen** turns any screen to
-  landscape, portrait, or either one flipped. In **Monitors…** you can also
+- **Rotating screens:** in the window's **Rotate** row, pick a display and its
+  rotation (landscape, portrait, or either one flipped); it changes straight
+  away. The tray menu's **Rotate screen** does the same. In **Monitors…** you can also
   pick a **rotate key** (none by default) that turns the screen under the mouse
   between landscape and portrait. Set it on each PC: while you control another
   PC, the key goes there and turns that PC's screen.
