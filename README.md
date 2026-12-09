@@ -109,7 +109,8 @@ Then:
 - Tick **Start with Windows** on both PCs and they reconnect by themselves after
   a restart. If the link drops, the joining PC keeps retrying, and the host takes
   the mouse back right away so you are never stuck.
-- Minimizing puts KeyShare in the system tray. Closing the window quits.
+- Closing (X) or minimizing the window keeps KeyShare running in the tray. To
+  quit, right-click the tray icon and choose **Exit**.
 
 ## How it works and what it doesn't do
 

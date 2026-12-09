@@ -108,7 +108,7 @@ internal sealed class MainForm : Form
         menu.Items.Add("Monitors…", null, async (_, _) => await ShowMonitorDialogAsync());
         _menuUpdate = menu.Items.Add("Check for updates", null, async (_, _) => await UpdateFromMenuAsync());
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("Exit", null, (_, _) => Close());
+        menu.Items.Add("Exit", null, (_, _) => ExitApp());
         _tray.ContextMenuStrip = menu;
 
         _lblCode.Text = _settings.HostCode;
@@ -558,7 +558,7 @@ internal sealed class MainForm : Form
         var key = _settings.SwitchKey;
         _lblSwitchKey.Text = key.ToString();
         _lblTip.Text = $"Move the mouse off the screen edge to switch PCs, or press {key}. " +
-                       "In full-screen games, use the switch key. Minimizing sends KeyShare to the tray.";
+                       "In full-screen games, use the switch key. Closing or minimizing the window keeps KeyShare running in the tray.";
         if (_menuSwitch != null) _menuSwitch.Text = $"Switch PC  ({key})";
     }
 
@@ -1153,8 +1153,31 @@ internal sealed class MainForm : Form
         }
     }
 
+    private bool _exiting;
+    private bool _toldAboutTray;
+
+    /// <summary>Really quits (tray menu Exit, or an update), unlike the window's X.</summary>
+    private void ExitApp()
+    {
+        _exiting = true;
+        Close();
+    }
+
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
+        // The X only hides the window; KeyShare keeps running in the tray. Exit is in the tray menu.
+        if (e.CloseReason == CloseReason.UserClosing && !_exiting)
+        {
+            e.Cancel = true;
+            Hide();
+            if (!_toldAboutTray)
+            {
+                _toldAboutTray = true;
+                _tray.ShowBalloonTip(4000, "KeyShare is still running",
+                    "It's in the tray, by the clock. To quit, right-click its icon and choose Exit.", ToolTipIcon.Info);
+            }
+            return;
+        }
         bool wasRunning = _host != null || _client != null;
         _capture?.Dispose();
         _host?.Dispose();
@@ -1204,7 +1227,7 @@ internal sealed class MainForm : Form
         {
             await Updater.InstallAsync(release);
             Log.Info($"Updated to {release.Version.ToString(3)}; restarting");
-            Close(); // the new copy is starting
+            ExitApp(); // the new copy is starting
         }
         catch (Exception ex)
         {
