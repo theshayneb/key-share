@@ -153,9 +153,34 @@ internal sealed class InputInjector
 
         nx = Math.Clamp(nx, vs.Left, vs.Right - 1);
         ny = Math.Clamp(ny, vs.Top, vs.Bottom - 1);
-        InputSink.SetCursor(nx, ny);
+        MoveTo(nx, ny, vs);
         _lastPos = new POINT(nx, ny);
-        NudgeMouse();
+    }
+
+    /// <summary>
+    /// Moves the pointer to (x, y) with real mouse input, as a mouse would, not by just
+    /// placing it. Apps then see ordinary movement, which matters for dragging: on some
+    /// PCs, a pointer that is only placed while a button is held doesn't count as a drag,
+    /// and press, move, release comes out as a plain click.
+    /// </summary>
+    private static void MoveTo(int x, int y, System.Drawing.Rectangle vs)
+    {
+        // Absolute positions are 0..65535 across all screens. Windows turns them back into
+        // pixels by multiplying and dropping the fraction, so this form lands exactly on (x, y).
+        int nx = (int)((long)(x - vs.Left) * 65536 / vs.Width) + 1;
+        int ny = (int)((long)(y - vs.Top) * 65536 / vs.Height) + 1;
+        InputSink.Send(new INPUT
+        {
+            type = INPUT_MOUSE,
+            u = new InputUnion
+            {
+                mi = new MOUSEINPUT
+                {
+                    dx = Math.Clamp(nx, 0, 65535), dy = Math.Clamp(ny, 0, 65535),
+                    dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                },
+            },
+        });
     }
 
     private static Side Opposite(Side s) => s switch
@@ -166,8 +191,6 @@ internal sealed class InputInjector
         _ => Side.Top,
     };
 
-    /// <summary>A zero-distance mouse move so apps see real mouse input at the new position (hover, drag and drop).</summary>
-    private static void NudgeMouse() => InputSink.Send(Mouse(MOUSEEVENTF_MOVE, 0));
 
     private static INPUT RelativeMove(int dx, int dy) =>
         new() { type = INPUT_MOUSE, u = new InputUnion { mi = new MOUSEINPUT { dx = dx, dy = dy, dwFlags = MOUSEEVENTF_MOVE } } };

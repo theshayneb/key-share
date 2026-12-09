@@ -8,7 +8,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>KeyShare</AssemblyName>
     <RootNamespace>KeyShare</RootNamespace>
-    <Version>1.4.2</Version>
+    <Version>1.4.3</Version>
     <Product>KeyShare</Product>
     <Description>Share one keyboard and mouse between two Windows PCs.</Description>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
