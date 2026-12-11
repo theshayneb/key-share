@@ -87,21 +87,13 @@ Then:
   the mouse comes home. If the sharing PC can't reach the monitor while it
   shows another PC, it asks the joined PCs to switch it over their own cable,
   so keep KeyShare running on those too.
-  While the monitor shows another PC, the sharing PC turns that display off in
-  Windows (as "Disconnect this display" does), so your windows and taskbar
-  buttons move to the screens you can still see. It turns it back on, with the
-  same layout and main display, before switching back. If KeyShare closes in
-  between, it turns it back on at the next start; the tray menu also has
-  **Turn … back on in Windows**, and Win+P, Extend always works too. This is
-  off by default; tick it in the Monitors window to use it. If a display is
-  ever left dark and the taskbar is gone, press Ctrl+Alt+Del, open Task
-  Manager, choose Run new task and run `DisplaySwitch.exe /extend` (and
-  `explorer.exe` if the taskbar doesn't return). The tray menu's **Monitor input**
-  switches by hand. Some Samsung monitors use their own input numbers
-  (HDMI 1 = 05, HDMI 2 = 06, DisplayPort = 07); KeyShare uses those for Samsung models. If a
-  monitor takes the command but doesn't switch, try numbers in **Test an input
-  number** in the Monitors window. Picture-in-picture isn't controllable yet; **Details** in
-  the Monitors window shows what the monitor reports about itself.
+  **While the monitor shows another PC** (Monitors window): choose "move this
+  PC's windows and main display to another screen" and pick the screen. When the
+  monitor switches away, your windows on it move to that screen and it becomes
+  the main display (taskbar, tray and Start menu come along); when it switches
+  back, the monitor is main again and every window goes back where it was.
+  Starting KeyShare.exe while it's running opens its window, in case the tray
+  is out of sight.
 - **Rotating screens:** in the window's **Rotate** row, pick a display and its
   rotation (landscape, portrait, or either one flipped); it changes straight
   away. The tray menu's **Rotate screen** does the same. In **Monitors…** you can also

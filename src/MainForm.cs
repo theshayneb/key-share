@@ -104,12 +104,12 @@ internal sealed class MainForm : Form
         monitorMenu.DropDownOpening += (_, _) => FillMonitorMenu(monitorMenu);
         menu.Items.Add(monitorMenu);
         var turnBackOn = new ToolStripMenuItem("Turn display back on") { Visible = false };
-        turnBackOn.Click += (_, _) => _ = Task.Run(DisplayLayout.TurnBackOn);
+        turnBackOn.Click += (_, _) => _ = Task.Run(() => { DisplayLayout.TurnBackOn(); WindowMover.RestoreAll(); });
         menu.Items.Add(turnBackOn);
         menu.Opening += (_, _) =>
         {
             turnBackOn.Visible = DisplayLayout.OffName != null;
-            turnBackOn.Text = $"Turn {DisplayLayout.OffName} back on in Windows";
+            turnBackOn.Text = $"Put {DisplayLayout.OffName} back as it was";
         };
         var rotateMenu = new ToolStripMenuItem("Rotate screen");
         rotateMenu.DropDownItems.Add("(…)").Enabled = false;
@@ -195,6 +195,13 @@ internal sealed class MainForm : Form
             _settings.Save();
         };
         RebuildPlaces();
+
+        // Starting KeyShare.exe while it runs brings this window up (the tray may be out of sight).
+        new Thread(() =>
+        {
+            using var show = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\KeyShare-show");
+            while (true) { show.WaitOne(); OnUi(ShowFromTray); }
+        }) { IsBackground = true, Name = "show window" }.Start();
 
         DisplayLayout.SavedChanged += saved => OnUi(() => { _settings.DisplayLayoutSaved = saved; _settings.Save(); });
         if (_settings.DisplayLayoutSaved.Length > 0)
@@ -804,7 +811,7 @@ internal sealed class MainForm : Form
         List<string> pcs;
         lock (_placesGate) pcs = _settings.Places.Keys.ToList();
         using var dlg = new MonitorDialog(_monitorCache, _settings.MonitorName, _settings.MonitorHomeInput,
-            pcs, _settings.MonitorPcInputs, _settings.MonitorKey, _settings.RotateKey, _settings.TurnOffMonitorWhenAway, _settings.MainWhileAway);
+            pcs, _settings.MonitorPcInputs, _settings.MonitorKey, _settings.RotateKey, _settings.AwayMode, _settings.MainWhileAway);
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
         _settings.MonitorName = dlg.MonitorName;
         _settings.MonitorHomeInput = dlg.HomeInput;
@@ -812,7 +819,7 @@ internal sealed class MainForm : Form
         _settings.MonitorPcInputs = new Dictionary<string, int>(dlg.PcInputs.Where(p => p.Value != 0), StringComparer.OrdinalIgnoreCase);
         _settings.MonitorKey = dlg.MonitorKey;
         _settings.RotateKey = dlg.RotateKey;
-        _settings.TurnOffMonitorWhenAway = dlg.TurnOffWhenAway;
+        _settings.AwayMode = dlg.AwayMode;
         _settings.MainWhileAway = dlg.MainWhileAway;
         _settings.Save();
         UpdateMonitorHotKey();
@@ -884,13 +891,17 @@ internal sealed class MainForm : Form
 
         // Coming back to this PC: turn the display back on in Windows first, and wait until
         // it's really on, so there's a picture for the monitor to switch to.
-        if (home && DisplayLayout.OffName != null) await TurnMonitorBackOnAsync(name);
+        if (home)
+        {
+            if (DisplayLayout.OffName != null) await TurnMonitorBackOnAsync(name);
+            await Task.Run(WindowMover.RestoreAll); // and the windows back where they were (if any were moved)
+        }
 
         await SendMonitorSwitchAsync(name, input, why);
 
         // Going to another PC: turn the display off here, so Windows moves this PC's windows,
         // taskbar buttons and main display to the screens you can still see.
-        if (!home && _host != null && _settings.TurnOffMonitorWhenAway)
+        if (!home && _host != null && _settings.AwayMode != 0)
         {
             await Task.Delay(2000); // let the monitor finish switching first
             // Only if nothing has switched since (coming straight back within those seconds
@@ -901,12 +912,33 @@ internal sealed class MainForm : Form
                 return;
             }
             string newMain = _settings.MainWhileAway;
-            string? problem = await Task.Run(() => DisplayLayout.TurnOff(name, newMain));
-            if (problem != null) Log.Info($"Didn't turn {name} off in Windows: {problem}");
+            string? problem = _settings.AwayMode == 1
+                ? await Task.Run(() => MoveAwayFrom(name, newMain))
+                : await Task.Run(() => DisplayLayout.TurnOff(name, newMain));
+            if (problem != null) Log.Info($"Didn't move things off {name}: {problem}");
         }
     }
 
     private int _monitorSwitches;
+
+    /// <summary>
+    /// Moves this PC's windows from <paramref name="name"/> to the chosen display (or the largest
+    /// other one), then makes that display the main one, so the taskbar, tray and Start menu
+    /// come too. The monitor stays on in Windows. Null on success, otherwise why not.
+    /// </summary>
+    private static string? MoveAwayFrom(string name, string newMain)
+    {
+        var all = Monitors.List();
+        var from = all.FirstOrDefault(m => string.Equals(m.Name, name, StringComparison.OrdinalIgnoreCase));
+        if (from == null) return $"{name} isn't on in Windows";
+        var others = all.Where(m => m != from).ToList();
+        if (others.Count == 0) return "there's no other display";
+        Rectangle Bounds(MonitorInfo m) => Screen.AllScreens.FirstOrDefault(s => s.DeviceName == m.Device)?.Bounds ?? Rectangle.Empty;
+        var to = others.FirstOrDefault(m => newMain.Length > 0 && string.Equals(m.Name, newMain, StringComparison.OrdinalIgnoreCase))
+                 ?? others.OrderByDescending(m => (long)Bounds(m).Width * Bounds(m).Height).First();
+        WindowMover.MoveAll(Bounds(from), Bounds(to));
+        return DisplayLayout.MakeOtherMain(name, to.Name);
+    }
 
     /// <summary>Turns the display back on and waits (up to 10 s) until Windows shows it again.</summary>
     private async Task TurnMonitorBackOnAsync(string name)

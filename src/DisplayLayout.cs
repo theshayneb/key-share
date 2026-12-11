@@ -64,7 +64,14 @@ internal static class DisplayLayout
                 if (p >= 0 && keep[p].source.modeInfoIdx < newModes.Count) first = (int)keep[p].source.modeInfoIdx;
                 else Log.Info($"{newMain} isn't on; letting the first other display be main");
             }
-            if (first < 0) first = newModes.FindIndex(m => m.infoType == SourceMode);
+            if (first < 0)
+            {
+                // The largest other display.
+                long bestArea = -1;
+                for (int i = 0; i < newModes.Count; i++)
+                    if (newModes[i].infoType == SourceMode && (long)newModes[i].width * newModes[i].height > bestArea)
+                    { bestArea = (long)newModes[i].width * newModes[i].height; first = i; }
+            }
             if (first >= 0)
             {
                 int dx = newModes[first].posX, dy = newModes[first].posY;
@@ -90,6 +97,59 @@ internal static class DisplayLayout
         return null;
     }
 
+    /// <summary>
+    /// Makes another display the main one (as "Make this my main display" in Display settings),
+    /// keeping <paramref name="monitorName"/> on. The layout is saved first; <see cref="TurnBackOn"/>
+    /// puts it back. Null on success, otherwise why not.
+    /// </summary>
+    /// <param name="newMain">The display to make main ("": the largest other one).</param>
+    public static string? MakeOtherMain(string monitorName, string newMain)
+    {
+        if (OffName != null) return null; // already changed
+        if (!Query(out var paths, out var modes)) return "Windows didn't report the display layout.";
+        string wanted = monitorName.Split(" #")[0];
+        int k = Array.FindIndex(paths, p => string.Equals(TargetName(p), wanted, StringComparison.OrdinalIgnoreCase));
+        if (k < 0) return $"{monitorName} isn't on in Windows.";
+        uint mine = paths[k].source.modeInfoIdx;
+        if (mine >= modes.Length || modes[mine].posX != 0 || modes[mine].posY != 0) return null; // it isn't the main display anyway
+
+        int target = PickMain(paths, modes, k, newMain);
+        if (target < 0) return "there's no other display to make main.";
+        var newModes = (ModeInfo[])modes.Clone();
+        int dx = newModes[target].posX, dy = newModes[target].posY;
+        for (int i = 0; i < newModes.Length; i++)
+        {
+            if (newModes[i].infoType != SourceMode) continue;
+            newModes[i].posX -= dx;
+            newModes[i].posY -= dy;
+        }
+        int r = SetDisplayConfig((uint)paths.Length, paths, (uint)newModes.Length, newModes, SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES);
+        if (r != 0) return $"Windows refused (error {r}).";
+        _savedPaths = paths;
+        _savedModes = modes;
+        OffName = monitorName;
+        Log.Info($"Made another display main while {monitorName} shows another PC");
+        SavedChanged?.Invoke(Serialize(monitorName, paths, modes));
+        return null;
+    }
+
+    /// <summary>The source-mode index of the display to make main: the named one, else the largest other one.</summary>
+    private static int PickMain(PathInfo[] paths, ModeInfo[] modes, int except, string newMain)
+    {
+        int best = -1;
+        long bestArea = -1;
+        string want = newMain.Split(" #")[0];
+        for (int i = 0; i < paths.Length; i++)
+        {
+            uint idx = paths[i].source.modeInfoIdx;
+            if (i == except || idx >= modes.Length || modes[idx].infoType != SourceMode) continue;
+            if (want.Length > 0 && string.Equals(TargetName(paths[i]), want, StringComparison.OrdinalIgnoreCase)) return (int)idx;
+            long area = (long)modes[idx].width * modes[idx].height;
+            if (area > bestArea) { bestArea = area; best = (int)idx; }
+        }
+        return best;
+    }
+
     /// <summary>Puts the saved layout back (the display on again). Null on success, otherwise why not.</summary>
     public static string? TurnBackOn()
     {
@@ -104,7 +164,7 @@ internal static class DisplayLayout
             problem = r2 == 0 ? null : $"Windows refused (errors {r} and {r2}). Press Win+P and choose Extend.";
             Log.Info($"Restoring the saved display layout failed ({r}); extended to all displays instead ({r2})");
         }
-        else Log.Info($"Turned {OffName} back on in Windows");
+        else Log.Info($"Put the display layout back for {OffName}");
         _savedPaths = null;
         _savedModes = null;
         OffName = null;

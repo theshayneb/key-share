@@ -35,8 +35,11 @@ internal sealed class Settings
     // off again: on one setup it left the main display and taskbar out of reach.
     public bool TurnOffMonitorWhenAway2 { get; set; }
 
-    [System.Text.Json.Serialization.JsonIgnore]
-    public bool TurnOffMonitorWhenAway { get => TurnOffMonitorWhenAway2; set => TurnOffMonitorWhenAway2 = value; }
+    /// <summary>
+    /// While the monitor shows another PC: 0 = leave everything, 1 = move this PC's windows
+    /// and the main display to another screen, 2 = turn the monitor off in Windows.
+    /// </summary>
+    public int AwayMode { get; set; }
     /// <summary>Which display becomes main while that one is off ("" = Windows' first other display).</summary>
     public string MainWhileAway { get; set; } = "";
     /// <summary>The display layout to put back if KeyShare closed while a display was off ("" = none).</summary>

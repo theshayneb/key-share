@@ -32,8 +32,9 @@ internal static class Program
         }
         if (!first)
         {
-            MessageBox.Show("KeyShare is already running. Look for its icon in the system tray.", "KeyShare",
-                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            // Already running: show its window instead (its tray icon may be out of sight).
+            try { using var show = EventWaitHandle.OpenExisting(@"Local\KeyShare-show"); show.Set(); }
+            catch { MessageBox.Show("KeyShare is already running. Look for its icon in the system tray.", "KeyShare"); }
             return;
         }
 
