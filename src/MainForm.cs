@@ -798,7 +798,7 @@ internal sealed class MainForm : Form
         List<string> pcs;
         lock (_placesGate) pcs = _settings.Places.Keys.ToList();
         using var dlg = new MonitorDialog(_monitorCache, _settings.MonitorName, _settings.MonitorHomeInput,
-            pcs, _settings.MonitorPcInputs, _settings.MonitorKey, _settings.RotateKey, _settings.TurnOffMonitorWhenAway);
+            pcs, _settings.MonitorPcInputs, _settings.MonitorKey, _settings.RotateKey, _settings.TurnOffMonitorWhenAway, _settings.MainWhileAway);
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
         _settings.MonitorName = dlg.MonitorName;
         _settings.MonitorHomeInput = dlg.HomeInput;
@@ -807,6 +807,7 @@ internal sealed class MainForm : Form
         _settings.MonitorKey = dlg.MonitorKey;
         _settings.RotateKey = dlg.RotateKey;
         _settings.TurnOffMonitorWhenAway = dlg.TurnOffWhenAway;
+        _settings.MainWhileAway = dlg.MainWhileAway;
         _settings.Save();
         UpdateMonitorHotKey();
         Log.Info($"Monitor settings: {_settings.MonitorName}, this PC {Monitors.InputName(_settings.MonitorHomeInput)}, " +
@@ -881,7 +882,8 @@ internal sealed class MainForm : Form
         if (!home && _host != null && _settings.TurnOffMonitorWhenAway)
         {
             await Task.Delay(2000); // let the monitor finish switching first
-            string? problem = await Task.Run(() => DisplayLayout.TurnOff(name));
+            string newMain = _settings.MainWhileAway;
+            string? problem = await Task.Run(() => DisplayLayout.TurnOff(name, newMain));
             if (problem != null) Log.Info($"Didn't turn {name} off in Windows: {problem}");
         }
     }

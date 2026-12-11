@@ -25,7 +25,8 @@ internal static class DisplayLayout
     public static event Action<string>? SavedChanged;
 
     /// <summary>Turns the named display off. Null on success, otherwise why not.</summary>
-    public static string? TurnOff(string monitorName)
+    /// <param name="newMain">The display to make main if the one going off was main (null or "": the first other one).</param>
+    public static string? TurnOff(string monitorName, string? newMain = null)
     {
         if (OffName != null) return null; // already off
         if (!Query(out var paths, out var modes)) return "Windows didn't report the display layout.";
@@ -50,11 +51,20 @@ internal static class DisplayLayout
             keep[i].target.modeInfoIdx = Remap(keep[i].target.modeInfoIdx);
         }
 
-        // The main display is the one at (0, 0). If it's the one going off, make the next one main.
+        // The main display is the one at (0, 0). If it's the one going off, make the chosen
+        // one main (or the first other one).
         uint off = paths[k].source.modeInfoIdx;
         if (off < modes.Length && modes[off].infoType == SourceMode && modes[off].posX == 0 && modes[off].posY == 0)
         {
-            int first = newModes.FindIndex(m => m.infoType == SourceMode);
+            int first = -1;
+            if (!string.IsNullOrEmpty(newMain))
+            {
+                string want = newMain.Split(" #")[0];
+                int p = Array.FindIndex(keep, x => string.Equals(TargetName(x), want, StringComparison.OrdinalIgnoreCase));
+                if (p >= 0 && keep[p].source.modeInfoIdx < newModes.Count) first = (int)keep[p].source.modeInfoIdx;
+                else Log.Info($"{newMain} isn't on; letting the first other display be main");
+            }
+            if (first < 0) first = newModes.FindIndex(m => m.infoType == SourceMode);
             if (first >= 0)
             {
                 int dx = newModes[first].posX, dy = newModes[first].posY;

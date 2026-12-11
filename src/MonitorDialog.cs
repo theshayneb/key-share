@@ -27,6 +27,8 @@ internal sealed class MonitorDialog : Form
     public SwitchKey? MonitorKey => _key;
     public SwitchKey? RotateKey => _rotateKey;
     public bool TurnOffWhenAway => _cbTurnOff.Checked;
+    public string MainWhileAway => _cbMainWhileAway.SelectedIndex <= 0 ? "" : _cbMainWhileAway.SelectedItem?.ToString() ?? "";
+    private readonly ComboBox _cbMainWhileAway = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 280 };
     private readonly CheckBox _cbTurnOff = new()
     {
         Text = "While the monitor shows another PC, turn it off in Windows here (your windows and\r\ntaskbar buttons move to your other screens, and come back when it switches back)",
@@ -35,9 +37,15 @@ internal sealed class MonitorDialog : Form
 
     /// <param name="pcs">Joined PCs to set an input for (empty on a PC that joins another).</param>
     public MonitorDialog(List<MonitorChoice> monitors, string monitorName, int homeInput,
-        IEnumerable<string> pcs, IReadOnlyDictionary<string, int> pcInputs, SwitchKey? key, SwitchKey? rotateKey, bool turnOffWhenAway)
+        IEnumerable<string> pcs, IReadOnlyDictionary<string, int> pcInputs, SwitchKey? key, SwitchKey? rotateKey, bool turnOffWhenAway, string mainWhileAway)
     {
         _cbTurnOff.Checked = turnOffWhenAway;
+        _cbMainWhileAway.Items.Add("(the first other display)");
+        foreach (var m in monitors) _cbMainWhileAway.Items.Add(m.Name);
+        int pick = _cbMainWhileAway.Items.Cast<object>().ToList().FindIndex(i => string.Equals(i.ToString(), mainWhileAway, StringComparison.OrdinalIgnoreCase));
+        _cbMainWhileAway.SelectedIndex = pick > 0 ? pick : 0;
+        _cbTurnOff.CheckedChanged += (_, _) => _cbMainWhileAway.Enabled = _cbTurnOff.Checked;
+        _cbMainWhileAway.Enabled = turnOffWhenAway;
         _monitors = monitors;
         _key = key;
         _rotateKey = rotateKey;
@@ -81,6 +89,7 @@ internal sealed class MonitorDialog : Form
 
         grid.Controls.Add(_cbTurnOff);
         grid.SetColumnSpan(_cbTurnOff, 2);
+        AddRow("Meanwhile, make this the main display", _cbMainWhileAway);
 
         var change = new Button { Text = "Change…", AutoSize = true };
         var clear = new Button { Text = "None", AutoSize = true };
