@@ -31,6 +31,8 @@ internal enum Msg : byte
     Onward = 13,  // client -> host: the pointer went off the far edge (away from the host), float position along it
     MonitorInput = 14, // host -> client: uint16 input code, then UTF-8 monitor name: "switch that monitor's input, if you can see it"
     MonitorWillSwitch = 16, // client -> host: uint16 input code, then UTF-8 monitor name: "I'm about to switch it"
+    SharedKey = 17,     // host -> client: byte modifiers, byte key (0 = none): the host's input key, to listen for too
+    SharedKeyPressed = 18, // client -> host: that key was pressed on this PC's own keyboard
     Notice = 15,  // client -> host: UTF-8 note to show (for example why control came back)
     Bye = 12,     // either way, just before closing on purpose: UTF-8 reason (for the other PC's log)
     Hello = 0x10, // handshake: UTF-8 machine name, then NUL and the KeyShare version (1.1.2+)
@@ -138,6 +140,11 @@ internal static class Protocol
         b[0] = (byte)Msg.MonitorWillSwitch;
         return b;
     }
+
+    public static byte[] SharedKey(SwitchKey? key) =>
+        [(byte)Msg.SharedKey, (byte)(key is { IsMouse: false } k ? k.Mods : 0), (byte)(key is { IsMouse: false } k2 ? k2.Vk : 0)];
+
+    public static readonly byte[] SharedKeyPressed = [(byte)Msg.SharedKeyPressed];
 
     public static byte[] Notice(string text)
     {

@@ -382,6 +382,7 @@ internal sealed class MainForm : Form
             host.Connected += (name, version) => OnUi(() =>
             {
                 if (_host != host) return;
+                host.SendAll(Protocol.SharedKey(_settings.MonitorKey)); // so the key works on its keyboard too
                 EnsurePlace(name);
                 RebuildPlaces();
                 SetStatus(ConnectedStatus(host));
@@ -413,6 +414,12 @@ internal sealed class MainForm : Form
                 Log.Info($"{from} is switching {monitor} to this PC; putting the layout and windows back first");
                 if (DisplayLayout.OffName != null) await TurnMonitorBackOnAsync(DisplayLayout.OffName);
                 await Task.Run(WindowMover.RestoreAll);
+            });
+            host.SharedKeyPressed += name => OnUi(() =>
+            {
+                if (_host != host) return;
+                Log.Info($"Input key pressed on {name}'s keyboard");
+                _ = StepMonitorInputAsync();
             });
             host.NoticeReceived += (name, text) => OnUi(() =>
             {
@@ -472,6 +479,7 @@ internal sealed class MainForm : Form
         client.Status += s => OnUi(() => SetStatus(s));
         client.ClipboardChunk += ReceiveClipboard;
         client.Connected += (name, version) => OnUi(() => CheckPeerVersion(name, version));
+        client.SharedKeyChanged += key => OnUi(() => RegisterSharedKey(key));
         client.ArrivedByKey += () => OnUi(CursorLocator.ShowAtCursor);
         client.ActiveChanged += active => OnUi(() => _tray.Text = active ? "KeyShare: controlled remotely" : "KeyShare");
         _client = client;
@@ -483,6 +491,7 @@ internal sealed class MainForm : Form
     {
         if (DisplayLayout.OffName != null) DisplayLayout.TurnBackOn();
         UnregisterSwitchHotKey();
+        if (_sharedKeyRegistered) { Native.UnregisterHotKey(Handle, SharedKeyId); _sharedKeyRegistered = false; }
         _capture?.Dispose();
         _capture = null;
         _host?.Dispose();
@@ -659,6 +668,21 @@ internal sealed class MainForm : Form
     // ---- Monitor input (DDC/CI) ----------------------------------------------------
 
     private const int MonitorHotKeyId = 2;
+    private const int SharedKeyId = 4;
+    private bool _sharedKeyRegistered;
+
+    /// <summary>
+    /// On a PC that joined another: listen for the sharing PC's input key on this PC's own
+    /// keyboard, and pass presses on, so the key works from every keyboard.
+    /// </summary>
+    private void RegisterSharedKey(SwitchKey key)
+    {
+        if (_sharedKeyRegistered) Native.UnregisterHotKey(Handle, SharedKeyId);
+        _sharedKeyRegistered = false;
+        if (!key.IsValid || key.IsMouse) return;
+        _sharedKeyRegistered = Native.RegisterHotKey(Handle, SharedKeyId, key.HotKeyModifiers, (uint)key.Vk);
+        Log.Info(_sharedKeyRegistered ? $"Listening for the sharing PC's input key ({key})" : $"The sharing PC's input key ({key}) is in use by another app here");
+    }
     private bool _monitorHotKeyRegistered;
     private List<MonitorChoice> _monitorCache = [];
 
@@ -819,6 +843,7 @@ internal sealed class MainForm : Form
         // Replaced whole, never changed in place: other threads read it without a lock.
         _settings.MonitorPcInputs = new Dictionary<string, int>(dlg.PcInputs.Where(p => p.Value != 0), StringComparer.OrdinalIgnoreCase);
         _settings.MonitorKey = dlg.MonitorKey;
+        _host?.SendAll(Protocol.SharedKey(_settings.MonitorKey));
         _settings.RotateKey = dlg.RotateKey;
         _settings.AwayMode = dlg.AwayMode;
         _settings.MonitorAutoSwitch = dlg.AutoSwitch;
@@ -848,6 +873,7 @@ internal sealed class MainForm : Form
     /// </summary>
     private async Task StepMonitorInputAsync()
     {
+        Log.Info("Input key: switching the monitor to its next input");
         string name = await PinMonitorNameAsync(_settings.MonitorName);
         var cycle = new[] { _settings.MonitorHomeInput }.Concat(_settings.MonitorPcInputs.Values).Where(c => c != 0).Distinct().ToList();
         if (cycle.Count < 2)
@@ -1069,6 +1095,12 @@ internal sealed class MainForm : Form
         if (m.Msg == Native.WM_HOTKEY && (int)m.WParam == RotateHotKeyId)
         {
             RotateScreenUnderMouse();
+            return;
+        }
+        if (m.Msg == Native.WM_HOTKEY && (int)m.WParam == SharedKeyId)
+        {
+            Log.Info("The sharing PC's input key was pressed here; passing it on");
+            _client?.Send(Protocol.SharedKeyPressed);
             return;
         }
         if (m.Msg == Native.WM_HOTKEY && (int)m.WParam == MonitorHotKeyId)

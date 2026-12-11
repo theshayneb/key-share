@@ -52,6 +52,8 @@ internal sealed class ClientService : IDisposable
 
     /// <summary>Connected: the other PC's name and KeyShare version ("" if too old to say).</summary>
     public event Action<string, string>? Connected;
+    /// <summary>The sharing PC's input key (invalid = none), to listen for on this PC's own keyboard.</summary>
+    public event Action<SwitchKey>? SharedKeyChanged;
 
     private async Task RunAsync(CancellationToken ct)
     {
@@ -162,6 +164,7 @@ internal sealed class ClientService : IDisposable
             if (m[0] == (byte)Msg.Clip) ClipboardChunk?.Invoke(m);
             else if (m[0] == (byte)Msg.Activity) Power.OtherPcActive();
             else if (m[0] == (byte)Msg.MonitorInput && m.Length >= 3) SwitchMonitorFor(link.PeerName, m);
+            else if (m[0] == (byte)Msg.SharedKey && m.Length >= 3) SharedKeyChanged?.Invoke(new SwitchKey(m[1], m[2], 0));
             else _injector.Handle(m);
         });
 
