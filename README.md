@@ -92,8 +92,11 @@ Then:
   buttons move to the screens you can still see. It turns it back on, with the
   same layout and main display, before switching back. If KeyShare closes in
   between, it turns it back on at the next start; the tray menu also has
-  **Turn … back on in Windows**, and Win+P, Extend always works too. Turn this
-  off in the Monitors window if you prefer. The tray menu's **Monitor input**
+  **Turn … back on in Windows**, and Win+P, Extend always works too. This is
+  off by default; tick it in the Monitors window to use it. If a display is
+  ever left dark and the taskbar is gone, press Ctrl+Alt+Del, open Task
+  Manager, choose Run new task and run `DisplaySwitch.exe /extend` (and
+  `explorer.exe` if the taskbar doesn't return). The tray menu's **Monitor input**
   switches by hand. Some Samsung monitors use their own input numbers
   (HDMI 1 = 05, HDMI 2 = 06, DisplayPort = 07); KeyShare uses those for Samsung models. If a
   monitor takes the command but doesn't switch, try numbers in **Test an input

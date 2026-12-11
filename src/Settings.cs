@@ -31,7 +31,12 @@ internal sealed class Settings
     public int MonitorKeyVk { get; set; }
     public int MonitorKeyButton { get; set; }
     /// <summary>While the monitor shows another PC, turn it off in Windows here (windows and taskbar move to the other screens).</summary>
-    public bool TurnOffMonitorWhenAway { get; set; } = true;
+    // Renamed from TurnOffMonitorWhenAway (which was on by default) so everyone starts with it
+    // off again: on one setup it left the main display and taskbar out of reach.
+    public bool TurnOffMonitorWhenAway2 { get; set; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool TurnOffMonitorWhenAway { get => TurnOffMonitorWhenAway2; set => TurnOffMonitorWhenAway2 = value; }
     /// <summary>Which display becomes main while that one is off ("" = Windows' first other display).</summary>
     public string MainWhileAway { get; set; } = "";
     /// <summary>The display layout to put back if KeyShare closed while a display was off ("" = none).</summary>
