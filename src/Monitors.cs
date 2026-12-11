@@ -195,9 +195,11 @@ internal static class Monitors
     };
 
     // ---- Samsung's own input numbers ---------------------------------------------------
-    // Some Samsung monitors list the standard input codes (HDMI 1 = 11, HDMI 2 = 12) but
-    // only act on their own: HDMI 1 = 05, HDMI 2 = 06 (DisplayPort stays 0F), and report
-    // those back too. Seen on the U32H750 (ddcutil's monitor notes) and the LS32H71x.
+    // Some Samsung monitors list the standard input codes (HDMI 1 = 11, HDMI 2 = 12,
+    // DisplayPort = 0F) but only act on their own, and report those back too:
+    // HDMI 1 = 05, HDMI 2 = 06, and on the LS32H71x DisplayPort = 07 (it reports 07 while
+    // showing DisplayPort and ignores 0F). The U32H750 (ddcutil's notes) uses 05 and 06.
+    // These monitors also only listen on the cable of the input they're showing.
 
     /// <summary>Samsung model names look like LS32H71x, U32H75x, S27R65x.</summary>
     public static bool UsesSamsungNumbers(string monitorName) =>
@@ -205,11 +207,11 @@ internal static class Monitors
 
     /// <summary>The number to send to this monitor for a standard input code.</summary>
     public static int ToWire(string monitorName, int code) =>
-        !UsesSamsungNumbers(monitorName) ? code : code switch { 0x11 => 0x05, 0x12 => 0x06, _ => code };
+        !UsesSamsungNumbers(monitorName) ? code : code switch { 0x11 => 0x05, 0x12 => 0x06, 0x0F => 0x07, _ => code };
 
     /// <summary>The standard input code for a number this monitor reported.</summary>
     public static int FromWire(string monitorName, int value) =>
-        !UsesSamsungNumbers(monitorName) ? value : (value & 0xFF) switch { 0x05 => 0x11, 0x06 => 0x12, var v => v };
+        !UsesSamsungNumbers(monitorName) ? value : (value & 0xFF) switch { 0x05 => 0x11, 0x06 => 0x12, 0x07 => 0x0F, var v => v };
 
     /// <summary>What happened when switching an input, for the log and for a note.</summary>
     public sealed record SwitchOutcome(bool Sent, int? Before, int? After, string? Problem);

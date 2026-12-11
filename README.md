@@ -88,7 +88,7 @@ Then:
   shows another PC, it asks the joined PCs to switch it over their own cable,
   so keep KeyShare running on those too. The tray menu's **Monitor input**
   switches by hand. Some Samsung monitors use their own input numbers
-  (HDMI 1 = 05, HDMI 2 = 06); KeyShare uses those for Samsung models. If a
+  (HDMI 1 = 05, HDMI 2 = 06, DisplayPort = 07); KeyShare uses those for Samsung models. If a
   monitor takes the command but doesn't switch, try numbers in **Test an input
   number** in the Monitors window. Picture-in-picture isn't controllable yet; **Details** in
   the Monitors window shows what the monitor reports about itself.
