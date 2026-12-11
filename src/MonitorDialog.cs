@@ -26,11 +26,18 @@ internal sealed class MonitorDialog : Form
     public Dictionary<string, int> PcInputs => _cbPcs.ToDictionary(p => p.Key, p => Code(p.Value), StringComparer.OrdinalIgnoreCase);
     public SwitchKey? MonitorKey => _key;
     public SwitchKey? RotateKey => _rotateKey;
+    public bool TurnOffWhenAway => _cbTurnOff.Checked;
+    private readonly CheckBox _cbTurnOff = new()
+    {
+        Text = "While the monitor shows another PC, turn it off in Windows here (your windows and\r\ntaskbar buttons move to your other screens, and come back when it switches back)",
+        AutoSize = true, Margin = new Padding(3, 8, 3, 3),
+    };
 
     /// <param name="pcs">Joined PCs to set an input for (empty on a PC that joins another).</param>
     public MonitorDialog(List<MonitorChoice> monitors, string monitorName, int homeInput,
-        IEnumerable<string> pcs, IReadOnlyDictionary<string, int> pcInputs, SwitchKey? key, SwitchKey? rotateKey)
+        IEnumerable<string> pcs, IReadOnlyDictionary<string, int> pcInputs, SwitchKey? key, SwitchKey? rotateKey, bool turnOffWhenAway)
     {
+        _cbTurnOff.Checked = turnOffWhenAway;
         _monitors = monitors;
         _key = key;
         _rotateKey = rotateKey;
@@ -71,6 +78,9 @@ internal sealed class MonitorDialog : Form
             _cbPcs[pc] = cb;
             AddRow($"When control is on {pc}, switch to", cb);
         }
+
+        grid.Controls.Add(_cbTurnOff);
+        grid.SetColumnSpan(_cbTurnOff, 2);
 
         var change = new Button { Text = "Change…", AutoSize = true };
         var clear = new Button { Text = "None", AutoSize = true };

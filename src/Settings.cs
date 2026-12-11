@@ -30,6 +30,10 @@ internal sealed class Settings
     public int MonitorKeyMods { get; set; }
     public int MonitorKeyVk { get; set; }
     public int MonitorKeyButton { get; set; }
+    /// <summary>While the monitor shows another PC, turn it off in Windows here (windows and taskbar move to the other screens).</summary>
+    public bool TurnOffMonitorWhenAway { get; set; } = true;
+    /// <summary>The display layout to put back if KeyShare closed while a display was off ("" = none).</summary>
+    public string DisplayLayoutSaved { get; set; } = "";
     public int RotateKeyMods { get; set; }
     public int RotateKeyVk { get; set; }
 

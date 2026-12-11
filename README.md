@@ -86,7 +86,14 @@ Then:
   moves to a PC with an input set, the monitor switches to it, and back when
   the mouse comes home. If the sharing PC can't reach the monitor while it
   shows another PC, it asks the joined PCs to switch it over their own cable,
-  so keep KeyShare running on those too. The tray menu's **Monitor input**
+  so keep KeyShare running on those too.
+  While the monitor shows another PC, the sharing PC turns that display off in
+  Windows (as "Disconnect this display" does), so your windows and taskbar
+  buttons move to the screens you can still see. It turns it back on, with the
+  same layout and main display, before switching back. If KeyShare closes in
+  between, it turns it back on at the next start; the tray menu also has
+  **Turn … back on in Windows**, and Win+P, Extend always works too. Turn this
+  off in the Monitors window if you prefer. The tray menu's **Monitor input**
   switches by hand. Some Samsung monitors use their own input numbers
   (HDMI 1 = 05, HDMI 2 = 06, DisplayPort = 07); KeyShare uses those for Samsung models. If a
   monitor takes the command but doesn't switch, try numbers in **Test an input
