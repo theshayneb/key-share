@@ -194,6 +194,23 @@ internal static class Monitors
         _ => $"Input {code:X2}",
     };
 
+    // ---- Samsung's own input numbers ---------------------------------------------------
+    // Some Samsung monitors list the standard input codes (HDMI 1 = 11, HDMI 2 = 12) but
+    // only act on their own: HDMI 1 = 05, HDMI 2 = 06 (DisplayPort stays 0F), and report
+    // those back too. Seen on the U32H750 (ddcutil's monitor notes) and the LS32H71x.
+
+    /// <summary>Samsung model names look like LS32H71x, U32H75x, S27R65x.</summary>
+    public static bool UsesSamsungNumbers(string monitorName) =>
+        Regex.IsMatch(monitorName, @"^L?[SU]\d{2}[A-Z]\d", RegexOptions.IgnoreCase);
+
+    /// <summary>The number to send to this monitor for a standard input code.</summary>
+    public static int ToWire(string monitorName, int code) =>
+        !UsesSamsungNumbers(monitorName) ? code : code switch { 0x11 => 0x05, 0x12 => 0x06, _ => code };
+
+    /// <summary>The standard input code for a number this monitor reported.</summary>
+    public static int FromWire(string monitorName, int value) =>
+        !UsesSamsungNumbers(monitorName) ? value : (value & 0xFF) switch { 0x05 => 0x11, 0x06 => 0x12, var v => v };
+
     /// <summary>What happened when switching an input, for the log and for a note.</summary>
     public sealed record SwitchOutcome(bool Sent, int? Before, int? After, string? Problem);
 
@@ -202,10 +219,22 @@ internal static class Monitors
     /// them) report the wrong current input, so "already there" can't be trusted. Then
     /// reads the input back, to tell "switched" from "took the command but ignored it".
     /// </summary>
+    /// <remarks>Before and After are standard codes (translated back for Samsung).</remarks>
     public static SwitchOutcome SetInputDetailed(MonitorInfo m, int input)
     {
+        var raw = SendInputRaw(m, ToWire(m.Name, input));
+        return raw with
+        {
+            Before = raw.Before is int b ? FromWire(m.Name, b) : null,
+            After = raw.After is int a ? FromWire(m.Name, a) : null,
+        };
+    }
+
+    /// <summary>Sends an input number exactly as given (for testing which numbers a monitor uses).</summary>
+    public static SwitchOutcome SendInputRaw(MonitorInfo m, int value)
+    {
         int? before = Get(m, InputSource);
-        string? problem = SetDetailed(m, InputSource, input);
+        string? problem = SetDetailed(m, InputSource, value);
         if (problem != null) return new SwitchOutcome(false, before, null, problem);
         Thread.Sleep(1500); // switching takes a moment; the monitor may not answer meanwhile
         int? after = Get(m, InputSource);

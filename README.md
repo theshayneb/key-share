@@ -87,7 +87,10 @@ Then:
   the mouse comes home. If the sharing PC can't reach the monitor while it
   shows another PC, it asks the joined PCs to switch it over their own cable,
   so keep KeyShare running on those too. The tray menu's **Monitor input**
-  switches by hand. Picture-in-picture isn't controllable yet; **Details** in
+  switches by hand. Some Samsung monitors use their own input numbers
+  (HDMI 1 = 05, HDMI 2 = 06); KeyShare uses those for Samsung models. If a
+  monitor takes the command but doesn't switch, try numbers in **Test an input
+  number** in the Monitors window. Picture-in-picture isn't controllable yet; **Details** in
   the Monitors window shows what the monitor reports about itself.
 - **Rotating screens:** in the window's **Rotate** row, pick a display and its
   rotation (landscape, portrait, or either one flipped); it changes straight

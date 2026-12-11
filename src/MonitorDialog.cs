@@ -101,6 +101,30 @@ internal sealed class MonitorDialog : Form
         AddRow("Rotate key", Row(_lblRotateKey, rotateChange, rotateClear));
         ShowKey();
 
+        // Try any input number by hand, to find the ones a monitor really uses.
+        var testCode = new TextBox { Width = 50, Text = "05", CharacterCasing = CharacterCasing.Upper };
+        var testSend = new Button { Text = "Send", AutoSize = true };
+        var testResult = new Label { AutoSize = true, MaximumSize = new Size(360, 0), Margin = new Padding(3, 7, 3, 3), ForeColor = SystemColors.GrayText };
+        testSend.Click += async (_, _) =>
+        {
+            if (_cbMonitor.SelectedItem is not MonitorChoice choice ||
+                !int.TryParse(testCode.Text.Trim(), System.Globalization.NumberStyles.HexNumber, null, out int value) || value is < 0 or > 0xFF)
+            {
+                testResult.Text = "Enter a number in hex, such as 05 or 11.";
+                return;
+            }
+            testSend.Enabled = false;
+            testResult.Text = "Sending…";
+            var outcome = await Monitors.Run(() => Monitors.Find(choice.Name) is { } m ? Monitors.SendInputRaw(m, value) : null);
+            string Show(int? v) => v is int x ? (x & 0xFF).ToString("X2") : "no answer";
+            testResult.Text = outcome == null ? "This PC doesn't see that monitor right now."
+                : !outcome.Sent ? $"Not sent: {outcome.Problem}"
+                : $"Sent {value:X2}. The monitor said {Show(outcome.Before)} before, {Show(outcome.After)} after.";
+            Log.Info($"Input test on {choice.Name}: {testResult.Text}");
+            testSend.Enabled = true;
+        };
+        AddRow("Test an input number", Row(testCode, testSend, testResult));
+
         var details = new Button { Text = "Details…", AutoSize = true };
         details.Click += (_, _) => ShowDetails();
         var ok = new Button { Text = "OK", AutoSize = true, DialogResult = DialogResult.OK, MinimumSize = new Size(80, 0) };
