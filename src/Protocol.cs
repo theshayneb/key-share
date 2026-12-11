@@ -30,6 +30,7 @@ internal enum Msg : byte
     Activity = 10, // either way: "someone is using me", so the other PC doesn't time out
     Onward = 13,  // client -> host: the pointer went off the far edge (away from the host), float position along it
     MonitorInput = 14, // host -> client: uint16 input code, then UTF-8 monitor name: "switch that monitor's input, if you can see it"
+    MonitorWillSwitch = 16, // client -> host: uint16 input code, then UTF-8 monitor name: "I'm about to switch it"
     Notice = 15,  // client -> host: UTF-8 note to show (for example why control came back)
     Bye = 12,     // either way, just before closing on purpose: UTF-8 reason (for the other PC's log)
     Hello = 0x10, // handshake: UTF-8 machine name, then NUL and the KeyShare version (1.1.2+)
@@ -128,6 +129,13 @@ internal static class Protocol
         b[0] = (byte)Msg.MonitorInput;
         BinaryPrimitives.WriteUInt16LittleEndian(b.AsSpan(1), (ushort)input);
         n.CopyTo(b, 3);
+        return b;
+    }
+
+    public static byte[] MonitorWillSwitch(string monitor, int input)
+    {
+        var b = MonitorInput(monitor, input);
+        b[0] = (byte)Msg.MonitorWillSwitch;
         return b;
     }
 

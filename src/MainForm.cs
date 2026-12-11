@@ -400,6 +400,12 @@ internal sealed class MainForm : Form
                 }
                 else SetStatus(ConnectedStatus(host));
             });
+            host.MonitorWillSwitch += (from, monitor, input) => OnUi(async () =>
+            {
+                if (_host != host || DisplayLayout.OffName == null || input != _settings.MonitorHomeInput) return;
+                Log.Info($"{from} is switching {monitor} to this PC; turning it back on first");
+                await TurnMonitorBackOnAsync(DisplayLayout.OffName);
+            });
             host.NoticeReceived += (name, text) => OnUi(() =>
             {
                 if (_host != host) return;
@@ -820,7 +826,8 @@ internal sealed class MainForm : Form
         var rules = _settings.MonitorPcInputs;
         int input;
         if (to != null && rules.TryGetValue(to, out int forPc) && forPc != 0) input = forPc;
-        else if (to == null && from != null && rules.ContainsKey(from) && _settings.MonitorHomeInput != 0) input = _settings.MonitorHomeInput;
+        else if (to == null && _settings.MonitorHomeInput != 0 &&
+                 ((from != null && rules.ContainsKey(from)) || DisplayLayout.OffName != null)) input = _settings.MonitorHomeInput; // home, from any PC, if the monitor was away
         else return;
         _ = SwitchMonitorAsync(_settings.MonitorName, input, $"control moved to {to ?? "this PC"}");
     }
@@ -865,15 +872,19 @@ internal sealed class MainForm : Form
         name = await PinMonitorNameAsync(name);
         if (name.Length == 0) { Log.Info("No monitor to switch"); return; }
         bool home = input == _settings.MonitorHomeInput;
+        int generation = Interlocked.Increment(ref _monitorSwitches);
 
-        // Coming back to this PC: turn the display back on in Windows first, so this PC is
-        // sending a picture again when the monitor switches to it.
-        if (home && DisplayLayout.OffName != null)
+        if (_host == null && _client is { IsConnected: true } client)
         {
-            string? problem = await Task.Run(DisplayLayout.TurnBackOn);
-            if (problem != null) OnUi(() => _tray.ShowBalloonTip(10_000, "KeyShare", $"Couldn't turn {name} back on: {problem}", ToolTipIcon.Warning));
-            await Task.Delay(2500); // let the display wake up before switching to it
+            // On a PC that joined another: tell the sharing PC first, so that if it had turned
+            // this monitor off while it was away, it turns it back on before the switch.
+            client.Send(Protocol.MonitorWillSwitch(name, input));
+            await Task.Delay(3000);
         }
+
+        // Coming back to this PC: turn the display back on in Windows first, and wait until
+        // it's really on, so there's a picture for the monitor to switch to.
+        if (home && DisplayLayout.OffName != null) await TurnMonitorBackOnAsync(name);
 
         await SendMonitorSwitchAsync(name, input, why);
 
@@ -882,10 +893,32 @@ internal sealed class MainForm : Form
         if (!home && _host != null && _settings.TurnOffMonitorWhenAway)
         {
             await Task.Delay(2000); // let the monitor finish switching first
+            // Only if nothing has switched since (coming straight back within those seconds
+            // must never leave the display off with the monitor on this PC's input).
+            if (generation != Volatile.Read(ref _monitorSwitches) || _host?.ActiveName == null)
+            {
+                Log.Info($"Not turning {name} off in Windows: control moved again meanwhile");
+                return;
+            }
             string newMain = _settings.MainWhileAway;
             string? problem = await Task.Run(() => DisplayLayout.TurnOff(name, newMain));
             if (problem != null) Log.Info($"Didn't turn {name} off in Windows: {problem}");
         }
+    }
+
+    private int _monitorSwitches;
+
+    /// <summary>Turns the display back on and waits (up to 10 s) until Windows shows it again.</summary>
+    private async Task TurnMonitorBackOnAsync(string name)
+    {
+        string? problem = await Task.Run(DisplayLayout.TurnBackOn);
+        if (problem != null) OnUi(() => _tray.ShowBalloonTip(10_000, "KeyShare", $"Couldn't turn {name} back on: {problem}", ToolTipIcon.Warning));
+        for (int i = 0; i < 20; i++)
+        {
+            if (await Monitors.Run(() => Monitors.Find(name) != null)) break;
+            await Task.Delay(500);
+        }
+        await Task.Delay(1500); // and a moment for the picture to start
     }
 
     private async Task SendMonitorSwitchAsync(string name, int input, string why)

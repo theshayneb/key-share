@@ -50,6 +50,7 @@ internal sealed class HostService : IDisposable
     public event Action<Side, float>? ReturnedHome;
     public event Action<byte[]>? ClipboardChunk;      // raised on a network thread
     public event Action<string, string>? NoticeReceived; // peer name, note to show
+    public event Action<string, string, int>? MonitorWillSwitch; // peer name, monitor, input code
 
     /// <param name="placeOf">Where a PC (by name) sits. Called from network threads.</param>
     public HostService(string code, Func<string, Place> placeOf)
@@ -170,6 +171,11 @@ internal sealed class HostService : IDisposable
 
             case Msg.Activity:
                 Power.OtherPcActive();
+                break;
+
+            case Msg.MonitorWillSwitch when m.Length >= 3:
+                MonitorWillSwitch?.Invoke(from.PeerName, System.Text.Encoding.UTF8.GetString(m, 3, m.Length - 3),
+                    System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(m.AsSpan(1)));
                 break;
 
             case Msg.Notice:
