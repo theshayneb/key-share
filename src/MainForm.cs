@@ -849,6 +849,16 @@ internal sealed class MainForm : Form
             name = await PinMonitorNameAsync(name);
             if (name.Length == 0) { Log.Info("No monitor to switch"); return; }
             bool byHand = why is "from the tray menu" or "input key";
+            // Many monitors only listen on the cable of the input they're showing, so this PC's
+            // command may be ignored while another PC is on screen. Ask the joined PCs to send it
+            // over their cables too; whichever the monitor is listening to gets it through, and
+            // sending the same input twice does no harm.
+            bool asked = false;
+            if (_host is { IsConnected: true } joined)
+            {
+                joined.SendAll(Protocol.MonitorInput(name, input));
+                asked = true;
+            }
             var outcome = await Monitors.Run(() => Monitors.Find(name) is { } m ? Monitors.SetInputDetailed(m, input) : null);
             if (outcome is { Sent: true })
             {
@@ -862,10 +872,9 @@ internal sealed class MainForm : Form
                 return;
             }
             if (outcome?.Problem is { } problem) Log.Info($"Couldn't switch {name} from here: {problem}");
-            if (_host is { IsConnected: true } host)
+            if (asked)
             {
-                host.SendAll(Protocol.MonitorInput(name, input));
-                Log.Info($"Can't reach {name} from here; asked the other PCs to switch it to {Monitors.InputName(input)} ({why})");
+                Log.Info($"Can't reach {name} from here; the other PCs were asked to switch it to {Monitors.InputName(input)} ({why})");
             }
             else
             {
