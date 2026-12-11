@@ -409,9 +409,10 @@ internal sealed class MainForm : Form
             });
             host.MonitorWillSwitch += (from, monitor, input) => OnUi(async () =>
             {
-                if (_host != host || DisplayLayout.OffName == null || input != _settings.MonitorHomeInput) return;
-                Log.Info($"{from} is switching {monitor} to this PC; turning it back on first");
-                await TurnMonitorBackOnAsync(DisplayLayout.OffName);
+                if (_host != host || input != _settings.MonitorHomeInput) return;
+                Log.Info($"{from} is switching {monitor} to this PC; putting the layout and windows back first");
+                if (DisplayLayout.OffName != null) await TurnMonitorBackOnAsync(DisplayLayout.OffName);
+                await Task.Run(WindowMover.RestoreAll);
             });
             host.NoticeReceived += (name, text) => OnUi(() =>
             {
@@ -811,7 +812,7 @@ internal sealed class MainForm : Form
         List<string> pcs;
         lock (_placesGate) pcs = _settings.Places.Keys.ToList();
         using var dlg = new MonitorDialog(_monitorCache, _settings.MonitorName, _settings.MonitorHomeInput,
-            pcs, _settings.MonitorPcInputs, _settings.MonitorKey, _settings.RotateKey, _settings.AwayMode, _settings.MainWhileAway);
+            pcs, _settings.MonitorPcInputs, _settings.MonitorKey, _settings.RotateKey, _settings.AwayMode, _settings.MainWhileAway, _settings.MonitorAutoSwitch);
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
         _settings.MonitorName = dlg.MonitorName;
         _settings.MonitorHomeInput = dlg.HomeInput;
@@ -820,6 +821,7 @@ internal sealed class MainForm : Form
         _settings.MonitorKey = dlg.MonitorKey;
         _settings.RotateKey = dlg.RotateKey;
         _settings.AwayMode = dlg.AwayMode;
+        _settings.MonitorAutoSwitch = dlg.AutoSwitch;
         _settings.MainWhileAway = dlg.MainWhileAway;
         _settings.Save();
         UpdateMonitorHotKey();
@@ -830,6 +832,7 @@ internal sealed class MainForm : Form
     /// <summary>Control moved between PCs (hook or network thread): switch the monitor if a rule says so.</summary>
     private void OnActiveChanged(string? from, string? to)
     {
+        if (!_settings.MonitorAutoSwitch) return; // switching only with the input key or the tray menu
         var rules = _settings.MonitorPcInputs;
         int input;
         if (to != null && rules.TryGetValue(to, out int forPc) && forPc != 0) input = forPc;

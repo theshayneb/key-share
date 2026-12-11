@@ -27,14 +27,21 @@ internal sealed class MonitorDialog : Form
     public SwitchKey? MonitorKey => _key;
     public SwitchKey? RotateKey => _rotateKey;
     public int AwayMode => Math.Max(0, _cbAway.SelectedIndex);
+    public bool AutoSwitch => _cbAuto.Checked;
+    private readonly CheckBox _cbAuto = new()
+    {
+        Text = "Switch automatically when the mouse moves to or from those PCs\r\n(off: only the input key and the tray menu switch it)",
+        AutoSize = true, Margin = new Padding(3, 8, 3, 3),
+    };
     public string MainWhileAway => _cbMainWhileAway.SelectedIndex <= 0 ? "" : _cbMainWhileAway.SelectedItem?.ToString() ?? "";
     private readonly ComboBox _cbMainWhileAway = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 280 };
     private readonly ComboBox _cbAway = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 420 };
 
     /// <param name="pcs">Joined PCs to set an input for (empty on a PC that joins another).</param>
     public MonitorDialog(List<MonitorChoice> monitors, string monitorName, int homeInput,
-        IEnumerable<string> pcs, IReadOnlyDictionary<string, int> pcInputs, SwitchKey? key, SwitchKey? rotateKey, int awayMode, string mainWhileAway)
+        IEnumerable<string> pcs, IReadOnlyDictionary<string, int> pcInputs, SwitchKey? key, SwitchKey? rotateKey, int awayMode, string mainWhileAway, bool autoSwitch)
     {
+        _cbAuto.Checked = autoSwitch;
         _cbAway.Items.AddRange([
             "leave everything as it is",
             "move this PC's windows and main display to another screen",
@@ -80,14 +87,16 @@ internal sealed class MonitorDialog : Form
 
         _cbMonitor.Items.AddRange(monitors.ToArray());
         AddRow("Monitor", _cbMonitor);
-        AddRow("When control is on this PC, switch to", _cbHome);
+        AddRow("This PC's input", _cbHome);
         foreach (var pc in pcs.Concat(pcInputs.Keys).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(n => n))
         {
             var cb = InputBox();
             _cbPcs[pc] = cb;
-            AddRow($"When control is on {pc}, switch to", cb);
+            AddRow($"{pc}'s input", cb);
         }
 
+        grid.Controls.Add(_cbAuto);
+        grid.SetColumnSpan(_cbAuto, 2);
         AddRow("While the monitor shows another PC", _cbAway);
         AddRow("Move them to (and make main)", _cbMainWhileAway);
 
@@ -154,8 +163,8 @@ internal sealed class MonitorDialog : Form
         var note = new Label
         {
             AutoSize = true, MaximumSize = new Size(520, 0), ForeColor = SystemColors.GrayText, Margin = new Padding(3, 12, 3, 6),
-            Text = "Switching happens when the mouse moves to a PC (edge or switch key). The input key, and the tray menu's " +
-                   "Monitor input, switch by hand. The rotate key turns the screen under the mouse between landscape " +
+            Text = "The input key steps the monitor between the inputs above, wherever the mouse is; the tray menu's " +
+                   "Monitor input picks one. The rotate key turns the screen under the mouse between landscape " +
                    "and portrait (the tray menu's Rotate screen has every orientation). Picture-in-picture isn't controllable yet: Details shows what this monitor " +
                    "says it supports, which helps work out how.",
         };
@@ -189,7 +198,7 @@ internal sealed class MonitorDialog : Form
         void Fill(ComboBox cb, int code)
         {
             cb.Items.Clear();
-            cb.Items.Add(new InputItem(0, "(don't switch)"));
+            cb.Items.Add(new InputItem(0, "(none)"));
             foreach (int c in inputs) cb.Items.Add(new InputItem(c, Monitors.InputName(c)));
             if (code != 0 && !inputs.Contains(code)) cb.Items.Add(new InputItem(code, Monitors.InputName(code)));
             cb.SelectedItem = cb.Items.Cast<InputItem>().First(i => i.Code == code);

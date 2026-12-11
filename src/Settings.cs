@@ -40,6 +40,12 @@ internal sealed class Settings
     /// and the main display to another screen, 2 = turn the monitor off in Windows.
     /// </summary>
     public int AwayMode { get; set; }
+
+    /// <summary>
+    /// Switch the monitor automatically when control moves to or from a PC with an input set.
+    /// Off: the inputs only say which input is whose, and the input key or tray menu switch.
+    /// </summary>
+    public bool MonitorAutoSwitch { get; set; }
     /// <summary>Which display becomes main while that one is off ("" = Windows' first other display).</summary>
     public string MainWhileAway { get; set; } = "";
     /// <summary>The display layout to put back if KeyShare closed while a display was off ("" = none).</summary>
