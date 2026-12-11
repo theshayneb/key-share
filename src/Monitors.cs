@@ -127,15 +127,26 @@ internal static class Monitors
     public static int? Get(MonitorInfo m, byte code) =>
         WithPhysical<int?>(m, h => GetVCPFeatureAndVCPFeatureReply(h, code, IntPtr.Zero, out uint cur, out _) ? (int)cur : null, null);
 
-    public static bool Set(MonitorInfo m, byte code, int value)
+    public static bool Set(MonitorInfo m, byte code, int value) => SetDetailed(m, code, value) == null;
+
+    /// <summary>Sets a value; null on success, otherwise why not (for the log).</summary>
+    public static string? SetDetailed(MonitorInfo m, byte code, int value)
     {
+        string? why = null;
         // Monitors sometimes miss a command; try a few times.
         for (int attempt = 0; attempt < 3; attempt++)
         {
-            if (WithPhysical(m, h => SetVCPFeature(h, code, (uint)value), false)) return true;
-            Thread.Sleep(100);
+            bool sent = WithPhysical(m, h =>
+            {
+                if (SetVCPFeature(h, code, (uint)value)) return true;
+                why = $"the monitor refused or didn't answer (Windows error {Marshal.GetLastWin32Error()})";
+                return false;
+            }, false);
+            if (sent) return null;
+            why ??= "Windows has no DDC/CI connection to this monitor";
+            Thread.Sleep(150);
         }
-        return false;
+        return why;
     }
 
     /// <summary>What the monitor says it supports (its "capabilities string"), or null. Cached; takes about a second.</summary>
@@ -183,13 +194,25 @@ internal static class Monitors
         _ => $"Input {code:X2}",
     };
 
-    /// <summary>Switches a monitor's input, unless it's already there. False if the monitor didn't take it.</summary>
-    public static bool SetInput(MonitorInfo m, int input)
+    /// <summary>What happened when switching an input, for the log and for a note.</summary>
+    public sealed record SwitchOutcome(bool Sent, int? Before, int? After, string? Problem);
+
+    /// <summary>
+    /// Switches a monitor's input. Always sends the command: some monitors (Samsung among
+    /// them) report the wrong current input, so "already there" can't be trusted. Then
+    /// reads the input back, to tell "switched" from "took the command but ignored it".
+    /// </summary>
+    public static SwitchOutcome SetInputDetailed(MonitorInfo m, int input)
     {
-        int? current = Get(m, InputSource);
-        if (current is int c && (c & 0xFF) == input) return true;
-        return Set(m, InputSource, input);
+        int? before = Get(m, InputSource);
+        string? problem = SetDetailed(m, InputSource, input);
+        if (problem != null) return new SwitchOutcome(false, before, null, problem);
+        Thread.Sleep(1500); // switching takes a moment; the monitor may not answer meanwhile
+        int? after = Get(m, InputSource);
+        return new SwitchOutcome(true, before, after, null);
     }
+
+    public static bool SetInput(MonitorInfo m, int input) => SetInputDetailed(m, input).Sent;
 
     // ---- Windows API -----------------------------------------------------------
     // Struct fields filled in by Windows, some of which this code never reads.

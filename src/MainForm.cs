@@ -42,7 +42,8 @@ internal sealed class MainForm : Form
     private bool _fillingRotation;
     private readonly CheckBox _cbTaskbar = new() { Text = "Bring back missing taskbar icons when monitors change (KVM switch)", AutoSize = true };
     // KVM switches make monitors disappear and reappear in several steps; act once it's quiet.
-    private readonly System.Windows.Forms.Timer _displayTimer = new() { Interval = 3000 };
+    private readonly System.Windows.Forms.Timer _displayTimer = new() { Interval = 5000 };
+    private readonly ComboBox _cbTaskbarHow = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 260 };
     private readonly CheckBox _cbAwake = new() { Text = "Keep both PCs awake while I'm using either one", AutoSize = true };
     private readonly System.Windows.Forms.Timer _activityTimer = new() { Interval = (int)Power.PingEvery.TotalMilliseconds };
 
@@ -91,7 +92,8 @@ internal sealed class MainForm : Form
         var menu = new ContextMenuStrip();
         menu.Items.Add("Open KeyShare", null, (_, _) => ShowFromTray());
         _menuSwitch = menu.Items.Add("Switch PC", null, (_, _) => _capture?.Toggle());
-        menu.Items.Add("Refresh taskbar icons", null, (_, _) => _ = TaskbarFixer.RefreshAsync("from the tray menu"));
+        menu.Items.Add("Refresh taskbar icons", null, (_, _) => _ = FixTaskbarAsync("from the tray menu"));
+        menu.Items.Add("Restart taskbar", null, (_, _) => _ = TaskbarFixer.RestartExplorerAsync("from the tray menu"));
         menu.Items.Add("Open log", null, (_, _) =>
         {
             try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Log.WriteNewestFirst()) { UseShellExecute = true }); }
@@ -154,6 +156,13 @@ internal sealed class MainForm : Form
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
 
         _cbTaskbar.Checked = _settings.FixTaskbarOnDisplayChange;
+        _cbTaskbarHow.Items.AddRange(["switching a taskbar setting off and on (quick)", "restarting the taskbar (always works; screen blinks)"]);
+        _cbTaskbarHow.SelectedIndex = _settings.FixTaskbarByRestart ? 1 : 0;
+        _cbTaskbarHow.SelectedIndexChanged += (_, _) =>
+        {
+            _settings.FixTaskbarByRestart = _cbTaskbarHow.SelectedIndex == 1;
+            _settings.Save();
+        };
         _cbTaskbar.CheckedChanged += (_, _) =>
         {
             _settings.FixTaskbarOnDisplayChange = _cbTaskbar.Checked;
@@ -162,7 +171,7 @@ internal sealed class MainForm : Form
         _displayTimer.Tick += (_, _) =>
         {
             _displayTimer.Stop();
-            if (_settings.FixTaskbarOnDisplayChange) _ = TaskbarFixer.RefreshAsync("monitors changed");
+            if (_settings.FixTaskbarOnDisplayChange) _ = FixTaskbarAsync("monitors changed");
             _ = RefreshMonitorsAsync();
             FillRotateScreens();
         };
@@ -243,7 +252,8 @@ internal sealed class MainForm : Form
         root.Controls.Add(_lblStatus);
         root.Controls.Add(_cbClipboard);
         root.Controls.Add(_cbAwake);
-        root.Controls.Add(_cbTaskbar);
+        root.Controls.Add(Row(_cbTaskbar));
+        root.Controls.Add(Row(new Label { Text = "by", AutoSize = true, Margin = new Padding(22, 7, 3, 3) }, _cbTaskbarHow));
         root.Controls.Add(Row(new Label { Text = "Rotate", AutoSize = true, Margin = new Padding(3, 10, 6, 3) },
             _cbRotateScreen, _cbRotation));
         var monitorsButton = new Button { Text = "Monitors…", AutoSize = true, Margin = new Padding(3, 6, 3, 3) };
@@ -838,12 +848,20 @@ internal sealed class MainForm : Form
         {
             name = await PinMonitorNameAsync(name);
             if (name.Length == 0) { Log.Info("No monitor to switch"); return; }
-            bool done = await Monitors.Run(() => Monitors.Find(name) is { } m && Monitors.SetInput(m, input));
-            if (done)
+            bool byHand = why is "from the tray menu" or "input key";
+            var outcome = await Monitors.Run(() => Monitors.Find(name) is { } m ? Monitors.SetInputDetailed(m, input) : null);
+            if (outcome is { Sent: true })
             {
-                Log.Info($"Switched {name} to {Monitors.InputName(input)} ({why})");
+                string Show(int? v) => v is int c ? $"{Monitors.InputName(c & 0xFF)} ({c:X})" : "no answer";
+                Log.Info($"Switched {name} to {Monitors.InputName(input)} ({why}); it reported {Show(outcome.Before)} before and {Show(outcome.After)} after");
+                // It took the command and says it's still on the same input: it ignored it.
+                if (byHand && outcome.After is int a && outcome.Before is int b && (a & 0xFF) == (b & 0xFF) && (a & 0xFF) != input)
+                    _tray.ShowBalloonTip(10_000, "KeyShare: monitor didn't switch",
+                        $"{name} accepted the command but stayed on {Monitors.InputName(a & 0xFF)}. In the monitor's own menu, " +
+                        "check that DDC/CI is on, and try turning off Auto Source Switch.", ToolTipIcon.Warning);
                 return;
             }
+            if (outcome?.Problem is { } problem) Log.Info($"Couldn't switch {name} from here: {problem}");
             if (_host is { IsConnected: true } host)
             {
                 host.SendAll(Protocol.MonitorInput(name, input));
@@ -851,7 +869,12 @@ internal sealed class MainForm : Form
             }
             else
             {
-                Log.Info($"Couldn't switch {name} to {Monitors.InputName(input)} ({why}): it didn't respond");
+                Log.Info($"Couldn't switch {name} to {Monitors.InputName(input)} ({why}): {(outcome == null ? "this PC doesn't see that monitor" : "it didn't respond")}");
+                if (byHand)
+                    _tray.ShowBalloonTip(10_000, "KeyShare: monitor didn't switch",
+                        outcome == null
+                            ? $"This PC doesn't see {name} right now."
+                            : $"{name} didn't respond. In the monitor's own menu, check that DDC/CI is turned on.", ToolTipIcon.Warning);
             }
         }
         catch (Exception ex)
@@ -859,6 +882,10 @@ internal sealed class MainForm : Form
             Log.Error("Switching monitor input", ex);
         }
     }
+
+    private Task FixTaskbarAsync(string why) => _settings.FixTaskbarByRestart
+        ? TaskbarFixer.RestartExplorerAsync(why)
+        : TaskbarFixer.RefreshAsync(why);
 
     // Arrives on SystemEvents' own thread; restarts the settle timer on the window thread.
     private void OnDisplaySettingsChanged(object? sender, EventArgs e) => OnUi(() =>

@@ -72,7 +72,11 @@ Then:
   icons when monitors come and go. When the monitors change, KeyShare waits
   3 seconds, then switches "Show badges on taskbar apps" off and back on, the
   same trick as doing it by hand in Taskbar settings, which makes the icons
-  reappear. The setting ends where it started. Turn this off with **Bring back
+  reappear. The setting ends where it started. If that doesn't bring them back
+  on your PC, choose **restarting the taskbar** under the checkbox instead: it
+  restarts Windows Explorer (the screen blinks for a moment), which always
+  redraws the taskbar. The tray menu has both, as **Refresh taskbar icons** and
+  **Restart taskbar**. Turn this off with **Bring back
   missing taskbar icons…**, or run it by hand from the tray menu with **Refresh
   taskbar icons**.
 - **Monitor input switching:** KeyShare can switch a monitor's input over the
