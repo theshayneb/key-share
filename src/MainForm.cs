@@ -878,9 +878,15 @@ internal sealed class MainForm : Form
         var cycle = new[] { _settings.MonitorHomeInput }.Concat(_settings.MonitorPcInputs.Values).Where(c => c != 0).Distinct().ToList();
         if (cycle.Count < 2)
             cycle = _monitorCache.FirstOrDefault(m => string.Equals(m.Name, name, StringComparison.OrdinalIgnoreCase))?.Inputs ?? Monitors.Inputs(null);
-        int? current = await Monitors.Run(() => Monitors.Find(name) is { } m ? Monitors.Get(m, Monitors.InputSource) : null);
-        int i = current is int c ? cycle.IndexOf(c & 0xFF) : -1;
-        await SwitchMonitorAsync(name, cycle[(i + 1) % cycle.Count], "input key");
+        // The monitor answers in its own numbering (Samsung: 07 for DisplayPort); compare in the standard one.
+        int? current = await Monitors.Run(() => Monitors.Find(name) is { } m && Monitors.Get(m, Monitors.InputSource) is int raw
+            ? Monitors.FromWire(name, raw & 0xFF) : (int?)null);
+        int next;
+        if (current is int c && cycle.IndexOf(c) is int i and >= 0) next = cycle[(i + 1) % cycle.Count];
+        else if (current == null && _settings.MonitorHomeInput != 0) next = _settings.MonitorHomeInput; // no answer: it's showing another PC, so come home
+        else next = cycle[0];
+        Log.Info($"Input key: the monitor says {(current is int x ? Monitors.InputName(x) : "nothing (showing another PC?)")}; switching to {Monitors.InputName(next)}");
+        await SwitchMonitorAsync(name, next, "input key");
     }
 
     /// <summary>"" means this PC's main display: work out its name, and remember it so later switches find it.</summary>
