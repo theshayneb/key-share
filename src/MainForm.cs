@@ -941,9 +941,10 @@ internal sealed class MainForm : Form
             await Task.Delay(2000); // let the monitor finish switching first
             // Only if nothing has switched since (coming straight back within those seconds
             // must never leave the display off with the monitor on this PC's input).
-            if (generation != Volatile.Read(ref _monitorSwitches) || _host?.ActiveName == null)
+            // (Not whether the mouse is here: with the input key it usually is.)
+            if (generation != Volatile.Read(ref _monitorSwitches))
             {
-                Log.Info($"Not turning {name} off in Windows: control moved again meanwhile");
+                Log.Info($"Not moving things off {name}: it was switched again meanwhile");
                 return;
             }
             string newMain = _settings.MainWhileAway;
