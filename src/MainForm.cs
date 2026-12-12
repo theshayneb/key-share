@@ -155,7 +155,10 @@ internal sealed class MainForm : Form
         _ = CheckUnlockVersionAsync();
 
         // In-app updates: a little after start, and once a day after that.
-        _tray.BalloonTipClicked += async (_, _) => { if (_update != null && _tray.BalloonTipTitle == "KeyShare update") await InstallUpdateAsync(_update); };
+        // Only a click on the update note updates (the title passed to ShowBalloonTip isn't
+        // kept in BalloonTipTitle, so remember which note is showing ourselves).
+        _tray.BalloonTipClicked += async (_, _) => { if (_update != null && _noteIsUpdate) await InstallUpdateAsync(_update); };
+        _tray.BalloonTipClosed += (_, _) => _noteIsUpdate = false;
         var updateTimer = new System.Windows.Forms.Timer { Interval = 15_000 };
         updateTimer.Tick += async (_, _) => { updateTimer.Interval = 24 * 60 * 60 * 1000; await CheckForUpdateAsync(quiet: true); };
         updateTimer.Start();
@@ -428,7 +431,7 @@ internal sealed class MainForm : Form
                 long now = Environment.TickCount64;
                 if (now - _lastNoticeAt < 30_000) return; // one note at a time, not a flood
                 _lastNoticeAt = now;
-                _tray.ShowBalloonTip(8000, $"KeyShare: {name}", text, ToolTipIcon.Warning);
+                ShowNote(8000, $"KeyShare: {name}", text, ToolTipIcon.Warning);
             });
             host.ReturnedHome += (side, along) => OnUi(() => { if (_host == host) _capture?.ReturnToLocal(along, tellOther: false, side); });
             host.ClipboardChunk += ReceiveClipboard;
@@ -732,7 +735,7 @@ internal sealed class MainForm : Form
     private void Rotate(string device, Orientation to)
     {
         string? problem = DisplayRotation.Set(device, to);
-        if (problem != null) _tray.ShowBalloonTip(5000, "KeyShare", $"Couldn't rotate the screen: {problem}", ToolTipIcon.Warning);
+        if (problem != null) ShowNote(5000, "KeyShare", $"Couldn't rotate the screen: {problem}", ToolTipIcon.Warning);
     }
 
     private sealed record RotationItem(Orientation Orientation)
@@ -980,7 +983,7 @@ internal sealed class MainForm : Form
     private async Task TurnMonitorBackOnAsync(string name)
     {
         string? problem = await Task.Run(DisplayLayout.TurnBackOn);
-        if (problem != null) OnUi(() => _tray.ShowBalloonTip(10_000, "KeyShare", $"Couldn't turn {name} back on: {problem}", ToolTipIcon.Warning));
+        if (problem != null) OnUi(() => ShowNote(10_000, "KeyShare", $"Couldn't turn {name} back on: {problem}", ToolTipIcon.Warning));
         for (int i = 0; i < 20; i++)
         {
             if (await Monitors.Run(() => Monitors.Find(name) != null)) break;
@@ -1011,7 +1014,7 @@ internal sealed class MainForm : Form
                 Log.Info($"Switched {name} to {Monitors.InputName(input)} ({why}); it reported {Show(outcome.Before)} before and {Show(outcome.After)} after");
                 // It took the command and says it's still on the same input: it ignored it.
                 if (byHand && outcome.After is int a && outcome.Before is int b && (a & 0xFF) == (b & 0xFF) && (a & 0xFF) != input)
-                    _tray.ShowBalloonTip(10_000, "KeyShare: monitor didn't switch",
+                    ShowNote(10_000, "KeyShare: monitor didn't switch",
                         $"{name} accepted the command but stayed on {Monitors.InputName(a & 0xFF)}. In the monitor's own menu, " +
                         "check that DDC/CI is on, and try turning off Auto Source Switch.", ToolTipIcon.Warning);
                 return;
@@ -1025,7 +1028,7 @@ internal sealed class MainForm : Form
             {
                 Log.Info($"Couldn't switch {name} to {Monitors.InputName(input)} ({why}): {(outcome == null ? "this PC doesn't see that monitor" : "it didn't respond")}");
                 if (byHand)
-                    _tray.ShowBalloonTip(10_000, "KeyShare: monitor didn't switch",
+                    ShowNote(10_000, "KeyShare: monitor didn't switch",
                         outcome == null
                             ? $"This PC doesn't see {name} right now."
                             : $"{name} didn't respond. In the monitor's own menu, check that DDC/CI is turned on.", ToolTipIcon.Warning);
@@ -1066,7 +1069,7 @@ internal sealed class MainForm : Form
                   "(tray menu, Check for updates) for the steadiest connection.");
         if (_warnedVersion == version) return true;
         _warnedVersion = version;
-        _tray.ShowBalloonTip(10_000, "KeyShare versions differ",
+        ShowNote(10_000, "KeyShare versions differ",
             $"{name} runs KeyShare {theirs}; this PC runs {mine}. Update the older one (tray menu, Check for updates).", ToolTipIcon.Warning);
         return true;
     }
@@ -1333,7 +1336,7 @@ internal sealed class MainForm : Form
         if (_lastSeen.TryGetValue(name, out long seen) && now - seen < 10 * 60_000) return;
         if (now - _lastBalloonAt < 60_000) return;
         _lastBalloonAt = now;
-        _tray.ShowBalloonTip(3000, "KeyShare", $"{name} connected.", ToolTipIcon.Info);
+        ShowNote(3000, "KeyShare", $"{name} connected.", ToolTipIcon.Info);
     }
 
     private void OnUi(Action a)
@@ -1371,7 +1374,7 @@ internal sealed class MainForm : Form
             if (!_toldAboutTray)
             {
                 _toldAboutTray = true;
-                _tray.ShowBalloonTip(4000, "KeyShare is still running",
+                ShowNote(4000, "KeyShare is still running",
                     "It's in the tray, by the clock. To quit, right-click its icon and choose Exit.", ToolTipIcon.Info);
             }
             return;
@@ -1391,7 +1394,19 @@ internal sealed class MainForm : Form
         base.OnFormClosing(e);
     }
 
-    /// <summary>Looks for a newer release; tells you with a note by the clock (click it to update).</summary>
+    private bool _noteIsUpdate;
+
+    /// <summary>Shows a note by the clock. <paramref name="isUpdate"/>: clicking it installs the update.</summary>
+    private void ShowNote(int ms, string title, string text, ToolTipIcon icon, bool isUpdate = false)
+    {
+        _noteIsUpdate = isUpdate;
+        _tray.ShowBalloonTip(ms, title, text, icon);
+    }
+
+    /// <summary>
+    /// Looks for a newer release. Checking from the menu asks straight away whether to update;
+    /// the background check shows a note by the clock instead (click it to update).
+    /// </summary>
     private async Task CheckForUpdateAsync(bool quiet)
     {
         try { _update = await Updater.CheckAsync(); }
@@ -1401,10 +1416,17 @@ internal sealed class MainForm : Form
             if (!quiet) MessageBox.Show(this, "Couldn't reach GitHub to check for updates.", "KeyShare");
             return;
         }
-        if (_update != null)
+        if (_update != null && !quiet)
         {
             if (_menuUpdate != null) _menuUpdate.Text = $"Update to {_update.Version.ToString(3)}";
-            _tray.ShowBalloonTip(10_000, "KeyShare update", $"Version {_update.Version.ToString(3)} is ready. Click here to update.", ToolTipIcon.Info);
+            if (MessageBox.Show(this, $"KeyShare {_update.Version.ToString(3)} is available (this is {Updater.Current.ToString(3)}). Update now?",
+                    "KeyShare update", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+                await InstallUpdateAsync(_update);
+        }
+        else if (_update != null)
+        {
+            if (_menuUpdate != null) _menuUpdate.Text = $"Update to {_update.Version.ToString(3)}";
+            ShowNote(10_000, "KeyShare update", $"Version {_update.Version.ToString(3)} is ready. Click here to update.", ToolTipIcon.Info, isUpdate: true);
         }
         else if (!quiet)
         {
