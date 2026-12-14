@@ -25,6 +25,13 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- KeyShare Lite is a separate app with its own project. -->
+    <Compile Remove="lite/**" />
+    <None Remove="lite/**" />
+    <EmbeddedResource Remove="lite/**" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- Also embedded as a resource so the window and tray can load the size they need. -->
     <EmbeddedResource Include="assets\KeyShare.ico" LogicalName="KeyShare.ico" />
   </ItemGroup>

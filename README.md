@@ -32,6 +32,18 @@ dotnet publish KeyShare.csproj -c Release -r win-x64 --self-contained false -p:P
 Copy `KeyShare.exe` to both PCs. There is no installer. Settings are kept in
 `%APPDATA%\KeyShare`.
 
+## KeyShare Lite
+
+A separate, stripped-down app in `lite/` that only shares the keyboard and mouse:
+share code, encryption, PCs in a row on any side, screen-edge and switch-key switching,
+and reconnecting by itself. No clipboard, monitor input switching, window moving,
+rotation, taskbar fixes, lock-screen typing, keep-awake or updater.
+
+Download `KeyShareLite.exe` (or `KeyShareLite-standalone.exe`) from the `lite-v…` release
+on the [Releases page](../../releases). It has its own settings (`%APPDATA%\KeyShareLite`),
+ports (47842/47843) and protocol, so it can't talk to the full KeyShare. Use the same app on
+every PC, and exit the full KeyShare first (both would grab the same keyboard and mouse).
+
 ## Use it
 
 1. **On the PC with the keyboard and mouse:** choose *Share this PC's keyboard
