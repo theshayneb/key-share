@@ -22,6 +22,7 @@ internal sealed class HostService : IDisposable
     private readonly object _gate = new();
     private readonly Dictionary<string, SecureLink> _links = new(StringComparer.OrdinalIgnoreCase);
     private TcpListener? _listener;
+    private Socket? _udp;
     private volatile SecureLink? _activeLink;
 
     /// <summary>The PC that has control, or null for this one. Setting it raises <see cref="ActiveChanged"/>.</summary>
@@ -205,8 +206,60 @@ internal sealed class HostService : IDisposable
         _listener = new TcpListener(IPAddress.Any, Protocol.TcpPort);
         _listener.Start();
         _ = Task.Run(() => AcceptLoopAsync(_cts.Token));
+        StartFastPath();
         _ = Task.Run(() => Discovery.RespondAsync(s => Status?.Invoke(s), _cts.Token));
         Status?.Invoke("Waiting for the other PCs to join…");
+    }
+
+    /// <summary>
+    /// The fast mouse path: a UDP socket on the same port number. Each joined PC sends a
+    /// small encrypted "here I am" every second; that tells us where to send mouse
+    /// movement over UDP (see SecureLink). If this can't start, everything still goes over TCP.
+    /// </summary>
+    private void StartFastPath()
+    {
+        try
+        {
+            var udp = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+            // Without this, Windows reports an earlier datagram that couldn't be delivered as an error on the next receive.
+            try { udp.IOControl(unchecked((int)0x9800000C) /* SIO_UDP_CONNRESET */, [0, 0, 0, 0], null); } catch { }
+            udp.Bind(new IPEndPoint(IPAddress.Any, Protocol.TcpPort));
+            _udp = udp;
+            _ = Task.Run(() => FastReceiveLoopAsync(udp, _cts.Token));
+        }
+        catch (Exception ex)
+        {
+            Log.Info($"Fast mouse path unavailable ({ex.Message}); the mouse goes over the normal connection only");
+        }
+    }
+
+    private async Task FastReceiveLoopAsync(Socket udp, CancellationToken ct)
+    {
+        var buf = new byte[2048];
+        EndPoint any = new IPEndPoint(IPAddress.Any, 0);
+        while (!ct.IsCancellationRequested)
+        {
+            SocketReceiveFromResult r;
+            try { r = await udp.ReceiveFromAsync(buf, SocketFlags.None, any, ct); }
+            catch (OperationCanceledException) { break; }
+            catch (ObjectDisposedException) { break; }
+            catch (SocketException) { continue; }
+            int len = r.ReceivedBytes;
+            foreach (var link in Snapshot())
+            {
+                var plain = link.OpenDatagram(buf.AsSpan(0, len));
+                if (plain == null) continue;
+                if (plain.Length > 0 && plain[0] == (byte)Msg.FastPunch)
+                    link.SetUdpPeer(r.RemoteEndPoint, SendDatagram);
+                break;
+            }
+        }
+    }
+
+    private void SendDatagram(byte[] d, EndPoint to)
+    {
+        // Called from the keyboard and mouse hook: never wait on the network.
+        _udp?.SendTo(d, SocketFlags.None, to);
     }
 
     private async Task AcceptLoopAsync(CancellationToken ct)
@@ -296,6 +349,7 @@ internal sealed class HostService : IDisposable
     {
         _cts.Cancel();
         try { _listener?.Stop(); } catch { }
+        try { _udp?.Dispose(); } catch { }
         _active = null;
         foreach (var l in Snapshot()) l.Close("KeyShare was stopped");
         lock (_gate) _links.Clear();

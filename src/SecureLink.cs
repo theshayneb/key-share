@@ -117,6 +117,9 @@ internal sealed class SecureLink : IDisposable
         _stream = tcp.GetStream();
         _enc = new AesGcm(sendKey, TagSize);
         _dec = new AesGcm(recvKey, TagSize);
+        // The fast mouse path (UDP) gets keys of its own, made from the same secret.
+        _udpEnc = new AesGcm(HKDF.DeriveKey(HashAlgorithmName.SHA256, sendKey, 32, null, "KeyShare/1 udp"u8.ToArray()), TagSize);
+        _udpDec = new AesGcm(HKDF.DeriveKey(HashAlgorithmName.SHA256, recvKey, 32, null, "KeyShare/1 udp"u8.ToArray()), TagSize);
         PeerAddress = tcp.Client.RemoteEndPoint?.ToString() ?? "?";
         RemoteEndPoint = tcp.Client.RemoteEndPoint as System.Net.IPEndPoint;
     }
@@ -264,7 +267,150 @@ internal sealed class SecureLink : IDisposable
     // ---- Running link ---------------------------------------------------
 
     /// <summary>Queue a message. Safe to call from any thread, never blocks.</summary>
-    public void Send(byte[] message) => _outbox.Writer.TryWrite((message, Environment.TickCount64));
+    public void Send(byte[] message)
+    {
+        if (_fastMoves && message.Length > 0)
+        {
+            if (message[0] == (byte)Msg.Move && message.Length >= 5)
+            {
+                byte[] total;
+                lock (_moveGate)
+                {
+                    _moveN++;
+                    _moveX += BinaryPrimitives.ReadInt16LittleEndian(message.AsSpan(1));
+                    _moveY += BinaryPrimitives.ReadInt16LittleEndian(message.AsSpan(3));
+                    total = Protocol.MoveTotal(_moveN, _moveX, _moveY);
+                }
+                _outbox.Writer.TryWrite((total, Environment.TickCount64));
+                SendFast(total);
+                return;
+            }
+            if (message[0] == (byte)Msg.Button && message.Length == 3)
+                lock (_moveGate) message = Protocol.ButtonAt(message, _moveN, _moveX, _moveY);
+        }
+        _outbox.Writer.TryWrite((message, Environment.TickCount64));
+    }
+
+    // ---- Fast mouse path ------------------------------------------------------
+    //
+    // On Wi-Fi a lost packet holds up TCP for a second or more (it resends it, and
+    // everything behind it waits), which froze the pointer and then made it jump.
+    // So mouse movement also goes over UDP, where nothing waits for a lost packet.
+    // Movement is sent as running totals ("x has moved 1234 in all") with a number:
+    // a lost datagram costs nothing because the next one carries the total, and an
+    // old one that turns up late is ignored. The same totals go over TCP as well, so
+    // the mouse still works if UDP doesn't get through (a firewall), and clicks and
+    // keys stay on TCP, in order, never lost. A click carries the totals at the
+    // moment it happened, so a late click still lands where it was made.
+
+    private readonly AesGcm _udpEnc, _udpDec;
+    private readonly object _udpGate = new();
+    private ulong _udpSendCounter, _udpRecvHighest;
+    private bool _anyUdpReceived;
+    private volatile bool _fastMoves;
+    private readonly object _moveGate = new();
+    private uint _moveN;
+    private int _moveX, _moveY;
+    private const double FastEveryMs = 4; // at most 250 datagrams a second, to spare Wi-Fi airtime
+    private long _lastFastAt;
+    private byte[]? _fastPending;
+    private System.Threading.Timer? _fastTimer;
+    private int _fastSent;
+
+    /// <summary>Host: the client can take movement as totals (it said FastHello).</summary>
+    public bool FastMoves => _fastMoves;
+    /// <summary>Host: where to send UDP to the client, once its first FastPunch arrives.</summary>
+    public System.Net.EndPoint? UdpPeer { get; private set; }
+    private Action<byte[], System.Net.EndPoint>? _udpSend;
+
+    /// <summary>Host: a FastPunch from this link's PC arrived from <paramref name="from"/>.</summary>
+    public void SetUdpPeer(System.Net.EndPoint from, Action<byte[], System.Net.EndPoint> send)
+    {
+        _udpSend = send;
+        if (from.Equals(UdpPeer)) return;
+        bool first = UdpPeer == null;
+        UdpPeer = from;
+        Log.Info(first ? $"Fast mouse path to {PeerName} is working ({from})" : $"Fast mouse path to {PeerName} moved to {from}");
+    }
+
+    /// <summary>Encrypts one datagram: 8-byte number, then the sealed message.</summary>
+    public byte[] SealDatagram(byte[] plain)
+    {
+        var d = new byte[8 + plain.Length + TagSize];
+        var nonce = new byte[12];
+        lock (_udpGate)
+        {
+            ulong n = ++_udpSendCounter;
+            BinaryPrimitives.WriteUInt64LittleEndian(d, n);
+            BinaryPrimitives.WriteUInt64LittleEndian(nonce.AsSpan(4), n);
+            _udpEnc.Encrypt(nonce, plain, d.AsSpan(8, plain.Length), d.AsSpan(8 + plain.Length, TagSize));
+        }
+        return d;
+    }
+
+    /// <summary>Decrypts a datagram from this link's PC. Null if it isn't one, or is a repeat or out of date.</summary>
+    public byte[]? OpenDatagram(ReadOnlySpan<byte> d)
+    {
+        if (d.Length < 8 + 1 + TagSize) return null;
+        ulong n = BinaryPrimitives.ReadUInt64LittleEndian(d);
+        var nonce = new byte[12];
+        BinaryPrimitives.WriteUInt64LittleEndian(nonce.AsSpan(4), n);
+        var plain = new byte[d.Length - 8 - TagSize];
+        lock (_udpGate)
+        {
+            if (n <= _udpRecvHighest) return null; // replayed or overtaken
+            try { _udpDec.Decrypt(nonce, d.Slice(8, plain.Length), d.Slice(8 + plain.Length, TagSize), plain); }
+            catch (CryptographicException) { return null; } // not from this PC
+            _udpRecvHighest = n;
+            if (!_anyUdpReceived)
+            {
+                _anyUdpReceived = true;
+                if (plain.Length > 0 && plain[0] == (byte)Msg.MoveTotal) Log.Info($"Fast mouse path from {PeerName} is working");
+            }
+        }
+        return plain;
+    }
+
+    /// <summary>Sends the latest totals over UDP, no more than every few milliseconds; the last one always goes.</summary>
+    private void SendFast(byte[] total)
+    {
+        if (UdpPeer == null || _udpSend == null) return;
+        long now = System.Diagnostics.Stopwatch.GetTimestamp();
+        lock (_moveGate)
+        {
+            if ((now - _lastFastAt) * 1000.0 / System.Diagnostics.Stopwatch.Frequency < FastEveryMs)
+            {
+                _fastPending = total;
+                _fastTimer ??= new System.Threading.Timer(_ => FlushFast());
+                _fastTimer.Change((int)FastEveryMs, Timeout.Infinite);
+                return;
+            }
+            _lastFastAt = now;
+            _fastPending = null;
+        }
+        SendDatagram(total);
+    }
+
+    private void FlushFast()
+    {
+        byte[]? total;
+        lock (_moveGate)
+        {
+            total = _fastPending;
+            _fastPending = null;
+            _lastFastAt = System.Diagnostics.Stopwatch.GetTimestamp();
+        }
+        if (total != null) SendDatagram(total);
+    }
+
+    private void SendDatagram(byte[] plain)
+    {
+        var to = UdpPeer;
+        var send = _udpSend;
+        if (to == null || send == null || Volatile.Read(ref _disposed) != 0) return;
+        try { send(SealDatagram(plain), to); Interlocked.Increment(ref _fastSent); }
+        catch (Exception ex) when (ex is SocketException or ObjectDisposedException) { /* TCP carries it anyway */ }
+    }
 
     /// <summary>Queue a low-priority message, such as a clipboard chunk.</summary>
     public void SendBulk(byte[] message) => _bulk.Writer.TryWrite(message);
@@ -292,6 +438,12 @@ internal sealed class SecureLink : IDisposable
                 if (msg.Length == 0) continue;
                 if (msg[0] == (byte)Msg.Ping) { Send(Protocol.Pong(msg)); continue; }
                 if (msg[0] == (byte)Msg.Pong) { Interlocked.Exchange(ref _lastPong, Environment.TickCount64); NotePong(msg); continue; }
+                if (msg[0] == (byte)Msg.FastHello)
+                {
+                    if (!_fastMoves) Log.Info($"{PeerName} takes mouse movement over the fast path too");
+                    _fastMoves = true;
+                    continue;
+                }
                 if (msg[0] == (byte)Msg.Bye) { SetReason("the other PC closed it: " + Encoding.UTF8.GetString(msg, 1, msg.Length - 1)); continue; }
                 try { onMessage(msg); }
                 catch (Exception ex) { Log.Error("Handling message", ex); }
@@ -376,8 +528,15 @@ internal sealed class SecureLink : IDisposable
             dx = dy = 0;
             pendingMove = false;
         }
+        byte[]? pendingTotal = null;
         void Add((byte[] msg, long queuedAt) m)
         {
+            if (m.msg[0] == (byte)Msg.MoveTotal)
+            {
+                pendingTotal = m.msg; // totals: only the newest in a row matters
+                return;
+            }
+            if (pendingTotal != null) { frames.Add(Seal(pendingTotal)); pendingTotal = null; }
             if (m.msg[0] == (byte)Msg.Move && m.msg.Length >= 5)
             {
                 if (Environment.TickCount64 - m.queuedAt > StaleMoveMs) { _droppedMoves++; return; }
@@ -394,6 +553,7 @@ internal sealed class SecureLink : IDisposable
         Add(first);
         while (frames.Count < 128 && input.TryRead(out var more)) Add(more);
         FlushMove();
+        if (pendingTotal != null) frames.Add(Seal(pendingTotal));
         if (frames.Count == 0) return;
         if (frames.Count == 1) { await _stream.WriteAsync(frames[0], ct); return; }
         var all = new byte[frames.Sum(f => f.Length)];
@@ -478,6 +638,7 @@ internal sealed class SecureLink : IDisposable
         _outbox.Writer.TryComplete();
         _bulk.Writer.TryComplete();
         try { _tcp.Dispose(); } catch { }
+        try { _fastTimer?.Dispose(); } catch { }
         // The AES objects are left for the GC: a loop may still be finishing a frame.
     }
 }

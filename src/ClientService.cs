@@ -164,6 +164,7 @@ internal sealed class ClientService : IDisposable
         _injector.RequestReturn = along => link.Send(Protocol.Return(along));
         _injector.RequestOnward = along => link.Send(Protocol.Onward(along));
         _injector.RequestNotice = text => link.Send(Protocol.Notice(text));
+        _injector.ResetMoveTotals(); // a new link counts mouse movement from zero
         link.Start(m =>
         {
             if (m[0] == (byte)Msg.Clip) ClipboardChunk?.Invoke(m);
@@ -177,9 +178,11 @@ internal sealed class ClientService : IDisposable
         using (var stop = CancellationTokenSource.CreateLinkedTokenSource(ct))
         {
             var probe = ReplaceIfDeadAsync(link, fresh => replacement = fresh, stop.Token);
+            var fast = FastPathAsync(link, stop.Token);
             await link.Completion;
             stop.Cancel();
             try { await probe; } catch (OperationCanceledException) { }
+            try { await fast; } catch (OperationCanceledException) { }
         }
 
         _link = null;
@@ -224,6 +227,61 @@ internal sealed class ClientService : IDisposable
             replaced(fresh);
             link.Close("the network changed; switched to a new connection");
             return;
+        }
+    }
+
+    /// <summary>
+    /// The fast mouse path (see SecureLink): tells the host this PC takes movement as
+    /// totals, then sends a small encrypted "here I am" over UDP every second (which also
+    /// keeps firewalls letting the host's datagrams back in) and plays what comes back.
+    /// If UDP is blocked, nothing arrives and the mouse simply goes over TCP as before.
+    /// </summary>
+    private async Task FastPathAsync(SecureLink link, CancellationToken ct)
+    {
+        if (link.RemoteEndPoint is not { } ep) return;
+        Socket udp;
+        try
+        {
+            udp = new Socket(ep.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
+            try { udp.IOControl(unchecked((int)0x9800000C) /* SIO_UDP_CONNRESET */, [0, 0, 0, 0], null); } catch { }
+            udp.Connect(new IPEndPoint(ep.Address, ep.Port));
+        }
+        catch (Exception ex)
+        {
+            Log.Info($"Fast mouse path unavailable ({ex.Message}); the mouse goes over the normal connection only");
+            return;
+        }
+        using (udp)
+        {
+            link.Send(Protocol.FastHello);
+            var receive = Task.Run(async () =>
+            {
+                var buf = new byte[2048];
+                while (!ct.IsCancellationRequested)
+                {
+                    int n;
+                    try { n = await udp.ReceiveAsync(buf, SocketFlags.None, ct); }
+                    catch (OperationCanceledException) { break; }
+                    catch (ObjectDisposedException) { break; }
+                    catch (SocketException) { await Task.Delay(100, ct); continue; }
+                    var m = link.OpenDatagram(buf.AsSpan(0, n));
+                    if (m != null && m.Length >= 13 && m[0] == (byte)Msg.MoveTotal) _inputQueue.Add(m);
+                }
+            }, ct);
+            try
+            {
+                while (!ct.IsCancellationRequested && !link.Completion.IsCompleted)
+                {
+                    try { udp.Send(link.SealDatagram(Protocol.FastPunch)); }
+                    catch (SocketException) { }
+                    await Task.Delay(1000, ct);
+                }
+            }
+            finally
+            {
+                try { udp.Close(); } catch { }
+                try { await receive; } catch (OperationCanceledException) { }
+            }
         }
     }
 
@@ -285,7 +343,19 @@ internal sealed class ClientService : IDisposable
             try
             {
                 var m = first;
-                if (m[0] == (byte)Msg.Move && m.Length >= 5)
+                if (m[0] == (byte)Msg.MoveTotal && m.Length >= 13)
+                {
+                    // Totals (from TCP and UDP, mixed): only the newest one in a row matters.
+                    byte[]? after = null;
+                    while (_inputQueue.TryTake(out var next))
+                    {
+                        if (next[0] != (byte)Msg.MoveTotal || next.Length < 13) { after = next; break; }
+                        if (InputInjector.IsNewer(next, m)) m = next;
+                    }
+                    _injector.Handle(m);
+                    if (after != null) _injector.Handle(after);
+                }
+                else if (m[0] == (byte)Msg.Move && m.Length >= 5)
                 {
                     int dx = System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(m.AsSpan(1));
                     int dy = System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(m.AsSpan(3));

@@ -35,6 +35,9 @@ internal enum Msg : byte
     SharedKey = 17,     // host -> client: byte modifiers, byte key (0 = none): the host's input key, to listen for too
     SharedKeyPressed = 18, // client -> host: that key was pressed on this PC's own keyboard
     Notice = 15,  // client -> host: UTF-8 note to show (for example why control came back)
+    FastHello = 19, // client -> host: "I can take mouse movement as running totals, also over UDP" (1.8.0+)
+    MoveTotal = 20, // host -> client, over TCP and UDP: uint32 number, int32 x total, int32 y total (see SecureLink)
+    FastPunch = 21, // client -> host, UDP only, every second: "here's where to send UDP to me"
     Bye = 12,     // either way, just before closing on purpose: UTF-8 reason (for the other PC's log)
     Hello = 0x10, // handshake: UTF-8 machine name, then NUL and the KeyShare version (1.1.2+)
 }
@@ -58,6 +61,30 @@ internal static class Protocol
         b[0] = (byte)Msg.Move;
         BinaryPrimitives.WriteInt16LittleEndian(b.AsSpan(1), (short)Math.Clamp(dx, short.MinValue, short.MaxValue));
         BinaryPrimitives.WriteInt16LittleEndian(b.AsSpan(3), (short)Math.Clamp(dy, short.MinValue, short.MaxValue));
+        return b;
+    }
+
+    public static readonly byte[] FastHello = [(byte)Msg.FastHello];
+    public static readonly byte[] FastPunch = [(byte)Msg.FastPunch];
+
+    public static byte[] MoveTotal(uint n, int x, int y)
+    {
+        var b = new byte[13];
+        b[0] = (byte)Msg.MoveTotal;
+        BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(1), n);
+        BinaryPrimitives.WriteInt32LittleEndian(b.AsSpan(5), x);
+        BinaryPrimitives.WriteInt32LittleEndian(b.AsSpan(9), y);
+        return b;
+    }
+
+    /// <summary>A click plus where the mouse was (as totals) when it happened, so a late click lands in the right place.</summary>
+    public static byte[] ButtonAt(byte[] button, uint n, int x, int y)
+    {
+        var b = new byte[15];
+        b[0] = button[0]; b[1] = button[1]; b[2] = button[2];
+        BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(3), n);
+        BinaryPrimitives.WriteInt32LittleEndian(b.AsSpan(7), x);
+        BinaryPrimitives.WriteInt32LittleEndian(b.AsSpan(11), y);
         return b;
     }
 

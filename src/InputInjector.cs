@@ -40,6 +40,15 @@ internal sealed class InputInjector
                 case Msg.Move when m.Length >= 5:
                     Move(BinaryPrimitives.ReadInt16LittleEndian(m.AsSpan(1)), BinaryPrimitives.ReadInt16LittleEndian(m.AsSpan(3)));
                     break;
+                case Msg.MoveTotal when m.Length >= 13:
+                    MoveTotal(BinaryPrimitives.ReadUInt32LittleEndian(m.AsSpan(1)),
+                              BinaryPrimitives.ReadInt32LittleEndian(m.AsSpan(5)), BinaryPrimitives.ReadInt32LittleEndian(m.AsSpan(9)));
+                    break;
+                case Msg.Button when m.Length >= 15:
+                    RewindTo(BinaryPrimitives.ReadUInt32LittleEndian(m.AsSpan(3)),
+                             BinaryPrimitives.ReadInt32LittleEndian(m.AsSpan(7)), BinaryPrimitives.ReadInt32LittleEndian(m.AsSpan(11)));
+                    Button(m[1], m[2] == 1);
+                    break;
                 case Msg.Button when m.Length >= 3:
                     Button(m[1], m[2] == 1);
                     break;
@@ -51,6 +60,49 @@ internal sealed class InputInjector
                     break;
             }
         }
+    }
+
+    // ---- Movement as running totals (the fast path; see SecureLink) ----------------
+
+    private uint _totalN;
+    private int _totalX, _totalY;
+    private int _rewinds;
+
+    /// <summary>Is totals message <paramref name="a"/> newer than <paramref name="b"/>?</summary>
+    public static bool IsNewer(byte[] a, byte[] b) =>
+        (int)(BinaryPrimitives.ReadUInt32LittleEndian(a.AsSpan(1)) - BinaryPrimitives.ReadUInt32LittleEndian(b.AsSpan(1))) > 0;
+
+    public void ResetMoveTotals()
+    {
+        lock (_gate) { _totalN = 0; _totalX = _totalY = 0; }
+    }
+
+    /// <summary>Moves by however much the totals grew since the last ones played. Older totals (they arrive both ways) are ignored.</summary>
+    private void MoveTotal(uint n, int x, int y)
+    {
+        if ((int)(n - _totalN) <= 0) return;
+        int dx = x - _totalX, dy = y - _totalY;
+        _totalN = n; _totalX = x; _totalY = y;
+        if (dx != 0 || dy != 0) Move(dx, dy);
+    }
+
+    /// <summary>
+    /// A click that comes late (it waited on TCP while the movement after it already came
+    /// over UDP) is played where it was made: the pointer goes back to that spot, and the
+    /// movement since then is played again after it, so a drag drags the right thing.
+    /// </summary>
+    private void RewindTo(uint n, int x, int y)
+    {
+        if (!_active || (int)(_totalN - n) <= 0) return; // not ahead of the click: nothing to undo
+        if (InputSink.SessionLocked || MouseIsCaptured()) return; // a game reads raw movement: leave it be
+        int dx = x - _totalX, dy = y - _totalY;
+        _totalN = n; _totalX = x; _totalY = y;
+        if (!GetCursorPos(out var p)) p = _lastPos;
+        var vs = VirtualScreen();
+        int nx = Math.Clamp(p.X + dx, vs.Left, vs.Right - 1), ny = Math.Clamp(p.Y + dy, vs.Top, vs.Bottom - 1);
+        MoveTo(nx, ny, vs);
+        _lastPos = new POINT(nx, ny);
+        if (++_rewinds <= 3 || _rewinds % 100 == 0) Log.Info($"A late click was put back where it was made ({_rewinds} so far)");
     }
 
     private void SetActive(bool active)

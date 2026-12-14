@@ -223,6 +223,17 @@ almost always Wi-Fi power saving on a laptop:
 - A VPN on either PC can add delay. If yours has a "local network access" or
   split-tunnel setting, turn it on.
 
+## Mouse movement on Wi-Fi (1.8.0+)
+
+Wi-Fi loses the odd packet. Over a normal connection, everything behind a lost packet
+waits until it's resent, which froze the pointer for a second or more and then made it jump.
+So mouse movement also goes over a second, UDP channel that never waits for a lost packet:
+each update carries the total movement so far, so a lost one is simply covered by the next.
+Keys and clicks still go over the normal connection, in order, and are never lost; a click
+that arrives late is played where it was made. If UDP is blocked by a firewall, everything
+works as before. The log says "Fast mouse path … is working" when it's in use.
+Both PCs need 1.8.0 or later.
+
 ## If the mouse freezes
 
 KeyShare's keyboard and mouse hook runs on its own high-priority thread, and the
