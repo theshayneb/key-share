@@ -63,6 +63,15 @@ internal sealed class InputInjector
     private void Enter(EnterAt at, Side hostSide, float along)
     {
         bool center = at == EnterAt.Center;
+        if (at == EnterAt.Resume)
+        {
+            // The same sharing PC reconnected and keeps control here: leave the pointer where it is.
+            _hostSide = hostSide;
+            if (GetCursorPos(out var here)) _lastPos = here;
+            Log.Info("Got control back after reconnecting");
+            SetActive(true);
+            return;
+        }
         _hostSide = hostSide;
         var vs = VirtualScreen();
         int x, y;

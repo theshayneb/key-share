@@ -13,6 +13,7 @@ internal enum EnterAt : byte
     NearEdge = 0, // the edge facing the sharing PC (coming from it, or from a PC nearer to it)
     Center = 1,   // the switch key
     FarEdge = 2,  // the edge facing away (coming back from a PC further along the row)
+    Resume = 3,   // stay where the pointer is (the same PC reconnected and keeps control)
 }
 
 internal enum Msg : byte

@@ -166,22 +166,48 @@ internal sealed class InputCapture : IDisposable
         }
         else
         {
-            along = Math.Clamp(along, 0f, 1f);
-            int ax = vs.Left + (int)(along * (vs.Width - 1));
-            int ay = vs.Top + (int)(along * (vs.Height - 1));
-            (x, y) = side switch
-            {
-                Side.Left => (vs.Left + 3, ay),
-                Side.Right => (vs.Right - 4, ay),
-                Side.Top => (ax, vs.Top + 3),
-                _ => (ax, vs.Bottom - 4),
-            };
+            (x, y) = PointOnEdge(side, Math.Clamp(along, 0f, 1f), vs);
         }
         SetCursorPos(x, y);
 
         // Keys held on the other PC keep sending their "up" there (see _keyOwner).
         RemoteChanged?.Invoke(false);
         if (along < 0) ReturnedByKey?.Invoke();
+    }
+
+    /// <summary>
+    /// Where the pointer comes back in across <paramref name="side"/>: on a monitor that really
+    /// is at that edge, at the matching spot along it. (A spot taken along the whole desktop
+    /// can fall in a gap between monitors of different heights, and Windows then moves the
+    /// pointer to whichever monitor is nearest, which may be the wrong one.)
+    /// </summary>
+    private static (int x, int y) PointOnEdge(Side side, float along, Rectangle vs)
+    {
+        var screens = Screen.AllScreens.Select(s => s.Bounds).ToList();
+        bool vertical = side is Side.Left or Side.Right;
+        // The monitors that touch this edge of the desktop.
+        var edge = side switch
+        {
+            Side.Left => screens.Where(b => b.Left == screens.Min(o => o.Left)),
+            Side.Right => screens.Where(b => b.Right == screens.Max(o => o.Right)),
+            Side.Top => screens.Where(b => b.Top == screens.Min(o => o.Top)),
+            _ => screens.Where(b => b.Bottom == screens.Max(o => o.Bottom)),
+        };
+        // Of those, the one covering that spot along the whole edge, or else the nearest.
+        int spot = vertical ? vs.Top + (int)(along * vs.Height) : vs.Left + (int)(along * vs.Width);
+        var target = edge.OrderBy(b => vertical
+            ? (spot < b.Top ? b.Top - spot : spot >= b.Bottom ? spot - b.Bottom + 1 : 0)
+            : (spot < b.Left ? b.Left - spot : spot >= b.Right ? spot - b.Right + 1 : 0)).FirstOrDefault();
+        if (target.IsEmpty) target = vs;
+        int ay = target.Top + (int)(along * (target.Height - 1));
+        int ax = target.Left + (int)(along * (target.Width - 1));
+        return side switch
+        {
+            Side.Left => (target.Left + 3, ay),
+            Side.Right => (target.Right - 4, ay),
+            Side.Top => (ax, target.Top + 3),
+            _ => (ax, target.Bottom - 4),
+        };
     }
 
     /// <summary>The active PC's link dropped: take control back without talking to it.</summary>

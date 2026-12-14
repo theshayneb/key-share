@@ -67,6 +67,8 @@ internal sealed class HostService : IDisposable
     public IReadOnlyList<string> PeerNames { get { lock (_gate) return _links.Keys.OrderBy(n => n).ToList(); } }
 
     public string? ActiveName => _active?.PeerName;
+    /// <summary>The PC with control isn't answering at the moment.</summary>
+    public bool ActiveStalled => _activeLink is { IsStalled: true };
 
     /// <summary>Usable PCs on one side, nearest first.</summary>
     private List<SecureLink> Row(Side side)
@@ -258,13 +260,23 @@ internal sealed class HostService : IDisposable
             _links.TryGetValue(link.PeerName, out old);
             _links[link.PeerName] = link;
         }
+        bool keepControl = false;
         if (old != null)
         {
-            if (_active == old) _active = null; // its screen was reset by the reconnect
+            // The same PC reconnected (often its old connection got stuck). If it had control,
+            // it keeps it on the new connection, so typing carries on there instead of
+            // vanishing into the old one.
+            keepControl = _activeLink == old;
             old.Close($"it reconnected from {link.PeerAddress}");
         }
         link.StallChanged += stalled => { if (_active == link) StallChanged?.Invoke(link.PeerName, stalled); };
         link.Start(m => OnMessage(link, m));
+        if (keepControl)
+        {
+            _active = link;
+            link.Send(Protocol.Enter(EnterAt.Resume, _placeOf(link.PeerName).Side, 0.5f));
+            Log.Info($"{link.PeerName} reconnected while it had control; it keeps control");
+        }
         Log.Info($"Connected to {link.PeerName} ({link.PeerAddress}, KeyShare {(link.PeerVersion.Length > 0 ? link.PeerVersion : "older than 1.1.2")})");
         Connected?.Invoke(link.PeerName, link.PeerVersion);
         link.Completion.ContinueWith(_ =>

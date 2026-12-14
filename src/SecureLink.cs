@@ -326,8 +326,7 @@ internal sealed class SecureLink : IDisposable
                 // Input first, always; then one clipboard chunk; then check input again.
                 if (input.TryRead(out var m))
                 {
-                    if (m.msg[0] == (byte)Msg.Move && Environment.TickCount64 - m.queuedAt > StaleMoveMs) { _droppedMoves++; continue; }
-                    await WriteFrameAsync(m.msg, ct);
+                    await WriteBatchAsync(m, input, ct);
                     continue;
                 }
                 if (bulk.TryRead(out var b)) { await WriteFrameAsync(b, ct); continue; }
@@ -355,6 +354,51 @@ internal sealed class SecureLink : IDisposable
             SetReason("error sending: " + ex.Message);
             Log.Error("Link write", ex);
         }
+    }
+
+    /// <summary>
+    /// Sends everything waiting, in one network write. Mouse moves queued back to back are
+    /// added up into one move: a fast mouse produces hundreds a second, and on Wi-Fi or a
+    /// VPN sending each on its own piles them up and makes the pointer lag and jump. Keys,
+    /// clicks and the rest keep their order. Moves more than half a second old are dropped
+    /// so the pointer doesn't lurch after a hiccup.
+    /// </summary>
+    private async Task WriteBatchAsync((byte[] msg, long queuedAt) first, ChannelReader<(byte[] msg, long queuedAt)> input, CancellationToken ct)
+    {
+        var frames = new List<byte[]>();
+        int dx = 0, dy = 0;
+        bool pendingMove = false;
+        void FlushMove()
+        {
+            if (!pendingMove) return;
+            frames.Add(Seal(Protocol.Move(dx, dy)));
+            dx = dy = 0;
+            pendingMove = false;
+        }
+        void Add((byte[] msg, long queuedAt) m)
+        {
+            if (m.msg[0] == (byte)Msg.Move && m.msg.Length >= 5)
+            {
+                if (Environment.TickCount64 - m.queuedAt > StaleMoveMs) { _droppedMoves++; return; }
+                dx += BinaryPrimitives.ReadInt16LittleEndian(m.msg.AsSpan(1));
+                dy += BinaryPrimitives.ReadInt16LittleEndian(m.msg.AsSpan(3));
+                pendingMove = true;
+                if (Math.Abs(dx) > 30000 || Math.Abs(dy) > 30000) FlushMove(); // stay within a move's range
+                return;
+            }
+            FlushMove(); // keep the order: the moves so far, then this
+            frames.Add(Seal(m.msg));
+        }
+
+        Add(first);
+        while (frames.Count < 128 && input.TryRead(out var more)) Add(more);
+        FlushMove();
+        if (frames.Count == 0) return;
+        if (frames.Count == 1) { await _stream.WriteAsync(frames[0], ct); return; }
+        var all = new byte[frames.Sum(f => f.Length)];
+        int at = 0;
+        foreach (var f in frames) { f.CopyTo(all, at); at += f.Length; }
+        await _stream.WriteAsync(all, ct);
     }
 
     /// <summary>Notes how long a ping took to come back.</summary>

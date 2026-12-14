@@ -405,9 +405,19 @@ internal sealed class MainForm : Form
                 if (_host != host) return;
                 if (stalled)
                 {
-                    // Bring the mouse home rather than leave it frozen on both PCs.
-                    _capture?.ReturnToLocal(-1, tellOther: true);
-                    SetStatus($"The connection to {name} is stuck (Wi-Fi or VPN?). The mouse is back here; it'll recover by itself.");
+                    // Keep control there through a hiccup: typing arriving a little late on the
+                    // right PC beats it landing on this one. Only after 10 s with no answer does
+                    // control come home, and then with a note, never silently.
+                    SetStatus($"The connection to {name} is slow (Wi-Fi or VPN?). Waiting for it…");
+                    long since = Environment.TickCount64;
+                    _ = Task.Delay(7500).ContinueWith(_ => OnUi(() =>
+                    {
+                        if (_host != host || !host.ActiveStalled || host.ActiveName != name) return;
+                        Log.Info($"{name} hasn't answered for 10 s; bringing control back here");
+                        _capture?.ReturnToLocal(-1, tellOther: true);
+                        SetStatus($"The connection to {name} is stuck. Control is back on this PC; it'll recover by itself.");
+                        ShowNote(8000, "KeyShare", $"{name} stopped answering, so the keyboard and mouse are back on this PC.", ToolTipIcon.Warning);
+                    }), TaskScheduler.Default);
                 }
                 else SetStatus(ConnectedStatus(host));
             });
