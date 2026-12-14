@@ -46,6 +46,7 @@ internal sealed class SecureLink : IDisposable
     private readonly long[] _pingSentAt = new long[64];
     private long _worstDelay, _delayWindowStart = Environment.TickCount64;
     private int _droppedMoves;
+    private readonly List<int> _delays = [];
     // Clipboard chunks. Sent only when no input is waiting, so a big copy never delays the mouse.
     private readonly Channel<byte[]> _bulk = Channel.CreateUnbounded<byte[]>(new UnboundedChannelOptions { SingleReader = true });
     private readonly CancellationTokenSource _cts = new();
@@ -410,6 +411,7 @@ internal sealed class SecureLink : IDisposable
         if (sent == 0) return;
         long delay = Environment.TickCount64 - sent;
         if (delay > Interlocked.Read(ref _worstDelay)) Interlocked.Exchange(ref _worstDelay, delay);
+        lock (_delays) _delays.Add((int)delay);
     }
 
     /// <summary>Once a minute, logs the network's worst delay if it was noticeable (helps spot Wi-Fi trouble).</summary>
@@ -417,8 +419,13 @@ internal sealed class SecureLink : IDisposable
     {
         if (now - _delayWindowStart < 60_000) return;
         long worst = Interlocked.Exchange(ref _worstDelay, 0);
-        if (worst >= 300 || _droppedMoves > 0)
-            Log.Info($"Network to {PeerName}: worst delay in the last minute {worst} ms" +
+        List<int> delays;
+        lock (_delays) { delays = [.. _delays]; _delays.Clear(); }
+        delays.Sort();
+        int typical = delays.Count > 0 ? delays[delays.Count / 2] : 0;
+        int slow = delays.Count(d => d >= 100);
+        if (worst >= 300 || typical >= 30 || _droppedMoves > 0)
+            Log.Info($"Network to {PeerName}: typical delay {typical} ms, worst {worst} ms, {slow} of {delays.Count} checks over 100 ms" +
                      (_droppedMoves > 0 ? $", {_droppedMoves} late mouse moves skipped" : ""));
         _droppedMoves = 0;
         _delayWindowStart = now;

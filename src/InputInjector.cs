@@ -181,9 +181,13 @@ internal sealed class InputInjector
         bool ok;
         if (InputSink.SessionLocked)
             ok = InputSink.Send(AbsoluteMove(x, y, vs)); // the lock-screen helper (SYSTEM) can do it all
+        else if (!AnyButtonDown())
+            // Plain movement: place the pointer and nudge it (cheap, and what worked smoothly before).
+            ok = InputSink.SetCursor(x, y) && InputSink.Send(Mouse(MOUSEEVENTF_MOVE, 0));
         else if (AdminWindowAt(x, y))
             ok = InputSink.SetCursor(x, y);
         else
+            // A button is held (dragging): real movement, so the drag registers everywhere.
             ok = InputSink.Send(AbsoluteMove(x, y, vs)) || InputSink.SetCursor(x, y);
 
         if (ok) { _refusedMoves = 0; return; }
@@ -236,6 +240,8 @@ internal sealed class InputInjector
     private long _checkedAt;
 
     /// <summary>Is the window at (x, y) running as administrator (so Windows drops our real mouse input to it)?</summary>
+    private readonly Dictionary<uint, (bool admin, long at)> _adminByProcess = [];
+
     private bool AdminWindowAt(int x, int y)
     {
         if (SelfElevated) return false; // running as administrator ourselves: nothing is out of reach
@@ -246,7 +252,13 @@ internal sealed class InputInjector
         GetWindowThreadProcessId(w, out uint pid);
         _checkedWindow = w;
         _checkedAt = now;
+        // Asking Windows about another app can be slow on work PCs (security software checks
+        // it too), so remember the answer per app for 30 seconds.
+        if (_adminByProcess.TryGetValue(pid, out var known) && now - known.at < 30_000)
+            return _checkedAdmin = known.admin;
         _checkedAdmin = pid != 0 && IsElevated((int)pid) != false; // can't tell: play safe
+        if (_adminByProcess.Count > 200) _adminByProcess.Clear();
+        _adminByProcess[pid] = (_checkedAdmin, now);
         return _checkedAdmin;
     }
 

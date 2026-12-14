@@ -42,7 +42,12 @@ internal sealed class ClientService : IDisposable
         if (parts.Length == 2 && IPEndPoint.TryParse(parts[0], out var ep)) _lastGood = (ep, parts[1]);
     }
 
-    public void Start() => _ = Task.Run(() => RunAsync(_cts.Token));
+    public void Start()
+    {
+        _inputThread = new Thread(InputLoop) { IsBackground = true, Name = "input playback", Priority = ThreadPriority.AboveNormal };
+        _inputThread.Start();
+        _ = Task.Run(() => RunAsync(_cts.Token));
+    }
 
     public void Send(byte[] message) => _link?.Send(message);
     public void SendBulk(byte[] message) => _link?.SendBulk(message);
@@ -165,7 +170,7 @@ internal sealed class ClientService : IDisposable
             else if (m[0] == (byte)Msg.Activity) Power.OtherPcActive();
             else if (m[0] == (byte)Msg.MonitorInput && m.Length >= 3) SwitchMonitorFor(link.PeerName, m);
             else if (m[0] == (byte)Msg.SharedKey && m.Length >= 3) SharedKeyChanged?.Invoke(new SwitchKey(m[1], m[2], 0));
-            else _injector.Handle(m);
+            else _inputQueue.Add(m); // played on its own thread (see InputLoop)
         });
 
         SecureLink? replacement = null;
@@ -178,6 +183,7 @@ internal sealed class ClientService : IDisposable
         }
 
         _link = null;
+        while (_inputQueue.TryTake(out _)) { } // input still waiting belongs to the old link
         _injector.ReleaseAll();
         if (!ct.IsCancellationRequested)
         {
@@ -261,6 +267,44 @@ internal sealed class ClientService : IDisposable
         {
             tcp.Dispose();
             throw;
+        }
+    }
+
+    private readonly System.Collections.Concurrent.BlockingCollection<byte[]> _inputQueue = new();
+    private Thread? _inputThread;
+
+    /// <summary>
+    /// Plays received input on its own thread, never on the network thread: replies to the
+    /// other PC's "are you there?" checks then never wait behind slow input (on work PCs,
+    /// security software can make it slow), and moves that pile up are added into one.
+    /// </summary>
+    private void InputLoop()
+    {
+        foreach (var first in _inputQueue.GetConsumingEnumerable())
+        {
+            try
+            {
+                var m = first;
+                if (m[0] == (byte)Msg.Move && m.Length >= 5)
+                {
+                    int dx = System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(m.AsSpan(1));
+                    int dy = System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(m.AsSpan(3));
+                    byte[]? after = null;
+                    while (_inputQueue.TryTake(out var next))
+                    {
+                        if (next[0] != (byte)Msg.Move || next.Length < 5) { after = next; break; }
+                        dx += System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(next.AsSpan(1));
+                        dy += System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(next.AsSpan(3));
+                    }
+                    _injector.Handle(Protocol.Move(dx, dy));
+                    if (after != null) _injector.Handle(after);
+                }
+                else _injector.Handle(m);
+            }
+            catch (Exception ex)
+            {
+                Log.Error("Playing input", ex);
+            }
         }
     }
 
