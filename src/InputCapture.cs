@@ -132,11 +132,59 @@ internal sealed class InputCapture : IDisposable
     // ---- Switching ------------------------------------------------------
 
     /// <summary>Control is now on another PC (the host service already told it): park the local cursor.</summary>
+    // ---- Screens showing another PC ------------------------------------------------
+    //
+    // A monitor switched to another PC's input (the Samsung showing the laptop) is still part
+    // of this PC's desktop in Windows, but you can't see it. The pointer should treat it as
+    // gone: the edge is where the screens you can see end, coming back lands on one you can
+    // see, and the parked pointer waits on the hidden one, where it's out of the way.
+
+    private static volatile string[] _awayDevices = [];
+    private static Rectangle[] _visible = [];
+    private static Rectangle _visibleBounds, _awayBounds;
+    private static long _screensAt = long.MinValue / 2;
+
+    /// <summary>The screen (device name, like \\.\DISPLAY1) now showing another PC, or null for none.</summary>
+    public static void SetAway(string? device)
+    {
+        string? was = _awayDevices.Length > 0 ? _awayDevices[0] : null;
+        if (string.Equals(was, device, StringComparison.OrdinalIgnoreCase)) return;
+        _awayDevices = device == null ? [] : [device];
+        Volatile.Write(ref _screensAt, long.MinValue / 2); // look again
+        Log.Info(device == null ? "No monitor is showing another PC" : $"{device} is showing another PC: the mouse goes around it");
+    }
+
+    /// <summary>The screens you can see (all but those showing another PC), refreshed every couple of seconds.</summary>
+    private static Rectangle[] VisibleScreens(out Rectangle bounds)
+    {
+        long now = Environment.TickCount64;
+        if (now - Volatile.Read(ref _screensAt) > 2000)
+        {
+            var away = _awayDevices;
+            var all = Screen.AllScreens;
+            bool IsAway(Screen s) => Array.Exists(away, d => string.Equals(d, s.DeviceName, StringComparison.OrdinalIgnoreCase));
+            var visible = all.Where(s => !IsAway(s)).Select(s => s.Bounds).ToArray();
+            var hidden = all.Where(IsAway).Select(s => s.Bounds).FirstOrDefault();
+            if (visible.Length == 0) visible = all.Select(s => s.Bounds).ToArray();
+            _visible = visible;
+            _visibleBounds = visible.Length == 0 ? VirtualScreen() : visible.Aggregate(Rectangle.Union);
+            _awayBounds = hidden;
+            Volatile.Write(ref _screensAt, now);
+        }
+        bounds = _visibleBounds;
+        return _visible;
+    }
+
     private void GoRemote(string how)
     {
         Log.Info($"Control to {_host.ActiveName} ({how})");
         _remote = true;
-        var screen = Screen.PrimaryScreen?.Bounds ?? VirtualScreen();
+        VisibleScreens(out _);
+        // Park the pointer out of sight on a screen showing another PC; otherwise on the
+        // screen it left from (not always the main one, where its jiggling looked like the switch).
+        var screen = !_awayBounds.IsEmpty ? _awayBounds
+            : GetCursorPos(out var here) ? Screen.FromPoint(new Point(here.X, here.Y)).Bounds
+            : Screen.PrimaryScreen?.Bounds ?? VirtualScreen();
         _park = new POINT(screen.Left + screen.Width / 2, screen.Top + screen.Height / 2);
         ClipCursor(IntPtr.Zero); // a game here may have fenced the cursor in
         SetCursorPos(_park.X, _park.Y);
@@ -166,7 +214,8 @@ internal sealed class InputCapture : IDisposable
         }
         else
         {
-            (x, y) = PointOnEdge(side, Math.Clamp(along, 0f, 1f), vs);
+            var screens = VisibleScreens(out var seen);
+            (x, y) = PointOnEdge(side, Math.Clamp(along, 0f, 1f), seen, screens);
         }
         SetCursorPos(x, y);
 
@@ -181,9 +230,8 @@ internal sealed class InputCapture : IDisposable
     /// can fall in a gap between monitors of different heights, and Windows then moves the
     /// pointer to whichever monitor is nearest, which may be the wrong one.)
     /// </summary>
-    private static (int x, int y) PointOnEdge(Side side, float along, Rectangle vs)
+    private static (int x, int y) PointOnEdge(Side side, float along, Rectangle vs, Rectangle[] screens)
     {
-        var screens = Screen.AllScreens.Select(s => s.Bounds).ToList();
         bool vertical = side is Side.Left or Side.Right;
         // The monitors that touch this edge of the desktop.
         var edge = side switch
@@ -235,7 +283,7 @@ internal sealed class InputCapture : IDisposable
     /// <summary>Is the pointer pushing against an edge that has a joined PC beyond it?</summary>
     private bool HitsEdge(POINT p, out Side side, out float along)
     {
-        var vs = VirtualScreen();
+        VisibleScreens(out var vs); // the edge is where the screens you can see end
         // Cheap tests first: this runs on every mouse move.
         if (p.X <= vs.Left) { side = Side.Left; along = (p.Y - vs.Top) / (float)vs.Height; }
         else if (p.X >= vs.Right - 1) { side = Side.Right; along = (p.Y - vs.Top) / (float)vs.Height; }

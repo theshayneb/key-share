@@ -423,7 +423,9 @@ internal sealed class MainForm : Form
             });
             host.MonitorWillSwitch += (from, monitor, input) => OnUi(async () =>
             {
-                if (_host != host || input != _settings.MonitorHomeInput) return;
+                if (_host != host) return;
+                if (input != _settings.MonitorHomeInput) { await MarkAwayAsync(monitor, away: true); return; }
+                await MarkAwayAsync(monitor, away: false);
                 Log.Info($"{from} is switching {monitor} to this PC; putting the layout and windows back first");
                 if (DisplayLayout.OffName != null) await TurnMonitorBackOnAsync(DisplayLayout.OffName);
                 await Task.Run(WindowMover.RestoreAll);
@@ -946,6 +948,7 @@ internal sealed class MainForm : Form
         }
 
         await SendMonitorSwitchAsync(name, input, why);
+        await MarkAwayAsync(name, away: !home);
 
         // Going to another PC: turn the display off here, so Windows moves this PC's windows,
         // taskbar buttons and main display to the screens you can still see.
@@ -969,6 +972,14 @@ internal sealed class MainForm : Form
     }
 
     private int _monitorSwitches;
+
+    /// <summary>Tells the mouse whether <paramref name="name"/> is showing another PC (so it goes around it).</summary>
+    private static async Task MarkAwayAsync(string name, bool away)
+    {
+        if (!away) { InputCapture.SetAway(null); return; }
+        string? device = await Monitors.Run(() => Monitors.Find(name)?.Device);
+        if (device != null) InputCapture.SetAway(device);
+    }
 
     /// <summary>
     /// Moves this PC's windows from <paramref name="name"/> to the chosen display (or the largest
