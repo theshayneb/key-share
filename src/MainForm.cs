@@ -165,6 +165,7 @@ internal sealed class MainForm : Form
 
         SystemEvents.SessionSwitch += OnSessionSwitch;
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
+        WindowMover.InstallShowHook(); // moves windows that open on a monitor showing another PC
 
         _cbTaskbar.Checked = _settings.FixTaskbarOnDisplayChange;
         _cbTaskbarHow.Items.AddRange(["switching a taskbar setting off and on (quick)", "restarting the taskbar (always works; screen blinks)"]);
@@ -428,7 +429,7 @@ internal sealed class MainForm : Form
                 await MarkAwayAsync(monitor, away: false);
                 Log.Info($"{from} is switching {monitor} to this PC; putting the layout and windows back first");
                 if (DisplayLayout.OffName != null) await TurnMonitorBackOnAsync(DisplayLayout.OffName);
-                await Task.Run(WindowMover.RestoreAll);
+                _ = WindowMover.RestoreAllAsync();
             });
             host.SharedKeyPressed += name => OnUi(() =>
             {
@@ -944,7 +945,7 @@ internal sealed class MainForm : Form
         if (home)
         {
             if (DisplayLayout.OffName != null) await TurnMonitorBackOnAsync(name);
-            await Task.Run(WindowMover.RestoreAll); // and the windows back where they were (if any were moved)
+            _ = WindowMover.RestoreAllAsync(); // and the windows back where they were (if any were moved); takes a few seconds
         }
 
         await SendMonitorSwitchAsync(name, input, why);
@@ -996,7 +997,7 @@ internal sealed class MainForm : Form
         Rectangle Bounds(MonitorInfo m) => Screen.AllScreens.FirstOrDefault(s => s.DeviceName == m.Device)?.Bounds ?? Rectangle.Empty;
         var to = others.FirstOrDefault(m => newMain.Length > 0 && string.Equals(m.Name, newMain, StringComparison.OrdinalIgnoreCase))
                  ?? others.OrderByDescending(m => (long)Bounds(m).Width * Bounds(m).Height).First();
-        WindowMover.MoveAll(Bounds(from), Bounds(to));
+        WindowMover.MoveAll(from.Device, to.Device);
         return DisplayLayout.MakeOtherMain(name, to.Name);
     }
 
