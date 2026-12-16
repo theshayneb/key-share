@@ -158,9 +158,19 @@ internal static class WindowMover
 
         await Task.Delay(1500);
         var put = await Task.Run(() => PutBack(s, firstPass: true));
+        var back = new State { From = s.From, To = s.To, Moved = put };
+
+        // Monitors with different scaling (125%, 150%…): arriving on the Samsung, many apps
+        // grow themselves by the difference, on top of the size just given, so they come back
+        // far too big. Now they're on the Samsung, setting the size again sticks.
+        await Task.Delay(400);
+        if (Volatile.Read(ref _generation) != gen) return;
+        int resized = (await Task.Run(() => PutBack(back, firstPass: false))).Count;
+        if (resized > 0) Log.Info($"Set {resized} windows back to their own size (the monitors' scaling differs)");
+
         await Task.Delay(3000);
         if (Volatile.Read(ref _generation) != gen) return; // switched away again meanwhile
-        int again = (await Task.Run(() => PutBack(new State { From = s.From, To = s.To, Moved = put }, firstPass: false))).Count;
+        int again = (await Task.Run(() => PutBack(back, firstPass: false))).Count;
         if (again > 0) Log.Info($"Put {again} windows back a second time (Windows had moved them)");
     }
 
@@ -182,7 +192,9 @@ internal static class WindowMover
             var wp = new WINDOWPLACEMENT { length = Marshal.SizeOf<WINDOWPLACEMENT>() };
             if (!GetWindowPlacement(w, ref wp)) { gone++; continue; }
             int wantL = fromB.Left + e.L, wantT = fromB.Top + e.T;
-            bool there = Math.Abs(wp.normal.Left - wantL) <= 8 && Math.Abs(wp.normal.Top - wantT) <= 8 && wp.showCmd == e.ShowCmd;
+            bool there = Math.Abs(wp.normal.Left - wantL) <= 8 && Math.Abs(wp.normal.Top - wantT) <= 8 &&
+                         Math.Abs(wp.normal.Right - wp.normal.Left - e.W) <= 8 && Math.Abs(wp.normal.Bottom - wp.normal.Top - e.H) <= 8 &&
+                         wp.showCmd == e.ShowCmd;
             if (firstPass)
             {
                 // Still where KeyShare put it? If you moved it yourself (to another screen, or well
