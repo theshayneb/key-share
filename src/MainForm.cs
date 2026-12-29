@@ -417,7 +417,7 @@ internal sealed class MainForm : Form
                         Log.Info($"{name} hasn't answered for 10 s; bringing control back here");
                         _capture?.ReturnToLocal(-1, tellOther: true);
                         SetStatus($"The connection to {name} is stuck. Control is back on this PC; it'll recover by itself.");
-                        ShowNote(8000, "KeyShare", $"{name} stopped answering, so the keyboard and mouse are back on this PC.", ToolTipIcon.Warning);
+                        ShowNote(8000, "KeyShare", $"{name} stopped answering, so the keyboard and mouse are back on this PC.", ToolTipIcon.Warning, connection: true);
                     }), TaskScheduler.Default);
                 }
                 else SetStatus(ConnectedStatus(host));
@@ -444,7 +444,7 @@ internal sealed class MainForm : Form
                 long now = Environment.TickCount64;
                 if (now - _lastNoticeAt < 30_000) return; // one note at a time, not a flood
                 _lastNoticeAt = now;
-                ShowNote(8000, $"KeyShare: {name}", text, ToolTipIcon.Warning);
+                ShowNote(8000, $"KeyShare: {name}", text, ToolTipIcon.Warning, connection: true);
             });
             host.ReturnedHome += (side, along) => OnUi(() => { if (_host == host) _capture?.ReturnToLocal(along, tellOther: false, side); });
             host.ClipboardChunk += ReceiveClipboard;
@@ -1092,7 +1092,7 @@ internal sealed class MainForm : Form
         if (_warnedVersion == version) return true;
         _warnedVersion = version;
         ShowNote(10_000, "KeyShare versions differ",
-            $"{name} runs KeyShare {theirs}; this PC runs {mine}. Update the older one (tray menu, Check for updates).", ToolTipIcon.Warning);
+            $"{name} runs KeyShare {theirs}; this PC runs {mine}. Update the older one (tray menu, Check for updates).", ToolTipIcon.Warning, connection: true);
         return true;
     }
 
@@ -1358,7 +1358,7 @@ internal sealed class MainForm : Form
         if (_lastSeen.TryGetValue(name, out long seen) && now - seen < 10 * 60_000) return;
         if (now - _lastBalloonAt < 60_000) return;
         _lastBalloonAt = now;
-        ShowNote(3000, "KeyShare", $"{name} connected.", ToolTipIcon.Info);
+        ShowNote(3000, "KeyShare", $"{name} connected.", ToolTipIcon.Info, connection: true);
     }
 
     private void OnUi(Action a)
@@ -1419,8 +1419,16 @@ internal sealed class MainForm : Form
     private bool _noteIsUpdate;
 
     /// <summary>Shows a note by the clock. <paramref name="isUpdate"/>: clicking it installs the update.</summary>
-    private void ShowNote(int ms, string title, string text, ToolTipIcon icon, bool isUpdate = false)
+    private void ShowNote(int ms, string title, string text, ToolTipIcon icon, bool isUpdate = false, bool connection = false)
     {
+        // Notes about the connection only during the working day (8:30 to 18:00, this PC's clock);
+        // outside those hours they only go in the log, so evenings and weekends stay quiet.
+        var now = DateTime.Now.TimeOfDay;
+        if (connection && (now < new TimeSpan(8, 30, 0) || now >= new TimeSpan(18, 0, 0)))
+        {
+            Log.Info($"Note not shown (outside 8:30-18:00): {title}: {text}");
+            return;
+        }
         _noteIsUpdate = isUpdate;
         _tray.ShowBalloonTip(ms, title, text, icon);
     }
